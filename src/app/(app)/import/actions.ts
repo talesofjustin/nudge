@@ -4,19 +4,15 @@ import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import type { AccountType, SavedColumnMapping } from "@/lib/supabase/database.types";
 import { IMPORT_CHECKS, type ImportFlag } from "@/lib/import-checks";
-import { identityKey, transactionMatchKey } from "@/lib/counterparty-identity";
+import { identityKey } from "@/lib/counterparty-identity";
+import {
+  markDuplicates,
+  type ExistingEntry,
+  type ImportRow,
+  type ImportSubmitRow,
+} from "@/lib/import-matching";
 import { buildRecipientBookRuleMap, buildRecipientCategoryRuleMap, resolveBookId } from "@/lib/book-resolution";
 import { recomputeRecurringGroups } from "@/lib/recurring";
-
-export type ImportRow = {
-  date: string;
-  amount: number;
-  recipient: string | null;
-  description: string | null;
-  counterpartyIban: string | null;
-  hasPreciseTime: boolean;
-  recurringReference: string | null;
-};
 
 export type ImportAccountOption = {
   id: string;
@@ -66,38 +62,30 @@ export async function saveColumnMapping(
   return { success: !error };
 }
 
-function rowKey(row: {
-  date: string;
-  amount: number;
-  recipient: string | null;
-  counterpartyIban?: string | null;
-  hasPreciseTime: boolean;
-}): string {
-  return transactionMatchKey({
-    occurredAt: row.date,
-    hasPreciseTime: row.hasPreciseTime,
-    amount: row.amount,
-    recipient: row.recipient,
-    counterpartyIban: row.counterpartyIban,
-  });
-}
-
 // PostgREST caps a single response at 1000 rows, so an account with a long
 // history would silently under-report existing rows (and let duplicates
 // through) if read in one query — page through the whole date window.
-async function fetchExistingKeys(
+async function fetchExistingEntries(
   supabase: Awaited<ReturnType<typeof createClient>>,
   userId: string,
   accountId: string,
   rows: ImportRow[],
-): Promise<Set<string>> {
+): Promise<ExistingEntry[]> {
   const dates = rows.map((r) => r.date.slice(0, 10)).sort();
-  const keys = new Set<string>();
+  if (dates.length === 0) return [];
+  const entries: ExistingEntry[] = [];
   const PAGE = 1000;
+  // bank_reference comes from a newer migration; until it's applied, fall
+  // back to matching without it rather than failing the whole review.
+  let withReference = true;
+
   for (let from = 0; ; from += PAGE) {
+    const columns = withReference
+      ? "occurred_at, amount, recipient, counterparty_iban, has_precise_time, bank_reference"
+      : "occurred_at, amount, recipient, counterparty_iban, has_precise_time";
     const { data, error } = await supabase
       .from("transactions")
-      .select("occurred_at, amount, recipient, counterparty_iban, has_precise_time")
+      .select(columns)
       .eq("account_id", accountId)
       .eq("user_id", userId)
       .gte("occurred_at", dates[0])
@@ -105,21 +93,36 @@ async function fetchExistingKeys(
       .order("occurred_at", { ascending: true })
       .order("id", { ascending: true })
       .range(from, from + PAGE - 1);
-    if (error) throw new Error(`Could not check existing transactions: ${error.message}`);
-    for (const t of data ?? []) {
-      keys.add(
-        rowKey({
-          date: t.occurred_at,
-          amount: t.amount,
-          recipient: t.recipient,
-          counterpartyIban: t.counterparty_iban,
-          hasPreciseTime: t.has_precise_time,
-        }),
-      );
+    if (error) {
+      if (withReference && (error.code === "42703" || error.code === "PGRST204")) {
+        console.warn("[import] bank_reference column missing — matching without it:", error.message);
+        withReference = false;
+        from -= PAGE;
+        continue;
+      }
+      throw new Error(`Could not check existing transactions: ${error.message}`);
     }
-    if ((data?.length ?? 0) < PAGE) break;
+    const page = (data ?? []) as unknown as {
+      occurred_at: string;
+      amount: number;
+      recipient: string | null;
+      counterparty_iban: string | null;
+      has_precise_time: boolean;
+      bank_reference?: string | null;
+    }[];
+    for (const t of page) {
+      entries.push({
+        occurredAt: t.occurred_at,
+        hasPreciseTime: t.has_precise_time,
+        amount: t.amount,
+        recipient: t.recipient,
+        counterpartyIban: t.counterparty_iban,
+        bankReference: t.bank_reference ?? null,
+      });
+    }
+    if (page.length < PAGE) break;
   }
-  return keys;
+  return entries;
 }
 
 export type RowPreview = {
@@ -142,8 +145,8 @@ export async function previewImportRows(
   } = await supabase.auth.getUser();
   if (!user || rows.length === 0) return rows.map(() => ({ isDuplicate: false, resolvedCategoryId: null, resolvedCategoryName: null }));
 
-  const [existingKeys, { data: rules }, { data: categories }] = await Promise.all([
-    fetchExistingKeys(supabase, user.id, accountId, rows),
+  const [existingEntries, { data: rules }, { data: categories }] = await Promise.all([
+    fetchExistingEntries(supabase, user.id, accountId, rows),
     supabase.from("recipient_category_rules").select("recipient, counterparty_iban, category_id").eq("user_id", user.id),
     supabase.from("categories").select("id, name").eq("user_id", user.id),
   ]);
@@ -153,11 +156,13 @@ export async function previewImportRows(
   );
   const categoryNameById = new Map((categories ?? []).map((c) => [c.id, c.name]));
 
-  return rows.map((row) => {
+  const duplicates = markDuplicates(rows, existingEntries);
+
+  return rows.map((row, i) => {
     const key = identityKey({ recipient: row.recipient, counterpartyIban: row.counterpartyIban });
     const resolvedCategoryId = key ? (ruleMap.get(key) ?? null) : null;
     return {
-      isDuplicate: existingKeys.has(rowKey(row)),
+      isDuplicate: duplicates[i],
       resolvedCategoryId,
       resolvedCategoryName: resolvedCategoryId ? (categoryNameById.get(resolvedCategoryId) ?? null) : null,
     };
@@ -184,7 +189,12 @@ export type ImportResult =
       success: true;
       count: number;
       accountName: string;
+      // Every row of the file that was not imported, split by why;
+      // count + the three below always equals the rows in the file.
       skippedCount: number;
+      alreadyImportedCount: number;
+      deselectedCount: number;
+      rejectedCount: number;
       statementStartDate: string | null;
       statementEndDate: string | null;
     }
@@ -197,9 +207,9 @@ export type ImportResult =
 // itself before calling this.
 async function runImport(
   accountId: string,
-  rows: ImportRow[],
+  rows: ImportSubmitRow[],
   filename: string | null,
-  skippedCount: number,
+  rejectedCount: number,
   bookOverrides: Record<string, string>,
 ): Promise<ImportResult> {
   const supabase = await createClient();
@@ -240,20 +250,39 @@ async function runImport(
 
   // Re-checked here, not just in the review step's preview: if an earlier
   // attempt failed halfway, a retry must write only the rows still missing
-  // rather than duplicating the ones that already made it in.
-  const existingKeys = await fetchExistingKeys(supabase, user.id, accountId, rows);
-  // Only rows already in the database count as duplicates: identical rows
-  // within one file (two same-day, same-amount purchases) are legitimate.
-  const toWrite = rows.filter((row) => !existingKeys.has(rowKey(row)));
-  const alreadyPresent = rows.length - toWrite.length;
-  const effectiveSkipped = skippedCount + alreadyPresent;
+  // rather than duplicating the ones that already made it in. All of the
+  // file's valid rows arrive (ticked or not), so identical rows are counted
+  // against the database over the whole file; a ticked row the review step
+  // had flagged as already imported is a deliberate override and is kept.
+  const existingEntries = await fetchExistingEntries(supabase, user.id, accountId, rows);
+  const isDuplicate = markDuplicates(rows, existingEntries);
+  const toWrite: ImportSubmitRow[] = [];
+  let alreadyImportedCount = 0;
+  let deselectedCount = 0;
+  rows.forEach((row, i) => {
+    // A row the review step flagged as already imported is reported as such
+    // whether or not it was ticked; "left out" is only for new rows the
+    // user deliberately unticked.
+    if (!row.selected) {
+      if (isDuplicate[i]) alreadyImportedCount++;
+      else deselectedCount++;
+    } else if (isDuplicate[i] && !row.overrideDuplicate) alreadyImportedCount++;
+    else toWrite.push(row);
+  });
+  const effectiveSkipped = rejectedCount + alreadyImportedCount + deselectedCount;
+  const summary = {
+    skippedCount: effectiveSkipped,
+    alreadyImportedCount,
+    deselectedCount,
+    rejectedCount,
+  };
 
   if (toWrite.length === 0) {
     return {
       success: true,
       count: 0,
       accountName: account.name,
-      skippedCount: effectiveSkipped,
+      ...summary,
       statementStartDate,
       statementEndDate,
     };
@@ -313,6 +342,7 @@ async function runImport(
       occurred_at: row.date,
       has_precise_time: row.hasPreciseTime,
       recurring_reference: row.recurringReference,
+      bank_reference: row.bankReference,
       import_id: importRow.id,
       is_recurring: false,
     };
@@ -355,7 +385,7 @@ async function runImport(
     success: true,
     count: written,
     accountName: account.name,
-    skippedCount: effectiveSkipped,
+    ...summary,
     statementStartDate,
     statementEndDate,
   };
@@ -363,13 +393,13 @@ async function runImport(
 
 export async function importTransactions(
   accountId: string,
-  rows: ImportRow[],
+  rows: ImportSubmitRow[],
   filename: string | null,
-  skippedCount: number,
+  rejectedCount: number,
   bookOverrides: Record<string, string>,
 ): Promise<ImportResult> {
   try {
-    return await runImport(accountId, rows, filename, skippedCount, bookOverrides);
+    return await runImport(accountId, rows, filename, rejectedCount, bookOverrides);
   } catch (err) {
     console.error("[import] unexpected failure:", err);
     return {

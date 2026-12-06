@@ -4,12 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
-import {
-  runImportChecks,
-  previewImportRows,
-  type ImportRow,
-  type RowPreview,
-} from "@/app/(app)/import/actions";
+import { runImportChecks, previewImportRows, type RowPreview } from "@/app/(app)/import/actions";
+import { tallyRows, type ImportRow, type ImportSubmitRow, type RejectedRow } from "@/lib/import-matching";
 import { resolveTransferFlag, setRecipientBookRule, setRecipientCategoryRule } from "@/app/(app)/transactions/actions";
 import { identityKey } from "@/lib/counterparty-identity";
 import type { BookInfo } from "@/components/transactions/book-picker";
@@ -19,7 +15,7 @@ import type { ColumnMapping } from "@/lib/csv";
 type ItemState = { id: string; label: string; data?: Record<string, string>; resolved: boolean };
 type FlagState = Omit<ImportFlag, "items"> & { resolved: boolean; items?: ItemState[] };
 type RowState = ImportRow & RowPreview & { selected: boolean };
-type RowFilter = "all" | "new" | "duplicate";
+type RowFilter = "all" | "new" | "duplicate" | "rejected";
 
 function isFlagResolved(flag: FlagState): boolean {
   if (flag.items) return flag.items.every((i) => i.resolved);
@@ -36,6 +32,7 @@ const MAPPING_SUMMARY_FIELDS: { key: keyof ColumnMapping; label: string }[] = [
   { key: "recipient", label: "Recipient" },
   { key: "description", label: "Note" },
   { key: "counterpartyIban", label: "Counterparty account" },
+  { key: "reference", label: "Bank reference" },
 ];
 
 // Lets the user verify what's about to be imported right before
@@ -67,6 +64,8 @@ function MappingSummary({ mapping, onEdit }: { mapping: ColumnMapping | null; on
 
 export function ReviewStep({
   rows,
+  rejected,
+  parsedTotal,
   accountId,
   books,
   mapping,
@@ -76,15 +75,20 @@ export function ReviewStep({
   submitError = null,
 }: {
   rows: ImportRow[];
+  rejected: RejectedRow[];
+  // Rows the file parser produced, counted before any row was set aside —
+  // the three buckets below must add up to it.
+  parsedTotal: number;
   accountId: string;
   books: BookInfo[];
   mapping: ColumnMapping | null;
   onEditMapping: () => void;
   onBack: () => void;
-  onConfirm: (selectedRows: ImportRow[], bookOverrides: Record<string, string>) => void;
+  onConfirm: (rows: ImportSubmitRow[], bookOverrides: Record<string, string>) => void;
   submitError?: string | null;
 }) {
-  const [status, setStatus] = useState<"checking" | "ready">("checking");
+  const [status, setStatus] = useState<"checking" | "ready" | "failed">("checking");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [flags, setFlags] = useState<FlagState[]>([]);
   const [rowStates, setRowStates] = useState<RowState[]>([]);
   const [rowFilter, setRowFilter] = useState<RowFilter>("all");
@@ -95,10 +99,20 @@ export function ReviewStep({
 
     (async () => {
       const start = Date.now();
-      const [preview, checks] = await Promise.all([
-        previewImportRows(accountId, rows),
-        runImportChecks(accountId, rows),
-      ]);
+      let preview: RowPreview[];
+      let checks: Awaited<ReturnType<typeof runImportChecks>>;
+      try {
+        [preview, checks] = await Promise.all([
+          previewImportRows(accountId, rows),
+          runImportChecks(accountId, rows),
+        ]);
+      } catch (err) {
+        console.error("[import] review check failed:", err);
+        if (cancelled) return;
+        setLoadError(err instanceof Error ? err.message : "Unknown error");
+        setStatus("failed");
+        return;
+      }
       const minDelay = Math.max(0, 700 - (Date.now() - start));
       await new Promise((r) => setTimeout(r, minDelay));
       if (cancelled) return;
@@ -127,13 +141,18 @@ export function ReviewStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const newCount = rowStates.filter((r) => !r.isDuplicate).length;
-  const duplicateCount = rowStates.filter((r) => r.isDuplicate).length;
+  const tally = tallyRows(
+    parsedTotal,
+    rowStates.map((r) => r.isDuplicate),
+    rejected.length,
+  );
+  const { newCount, alreadyImportedCount: duplicateCount } = tally;
   const selectedCount = rowStates.filter((r) => r.selected).length;
 
   const visibleRows = useMemo(() => {
     if (rowFilter === "new") return rowStates.filter((r) => !r.isDuplicate);
     if (rowFilter === "duplicate") return rowStates.filter((r) => r.isDuplicate);
+    if (rowFilter === "rejected") return [];
     return rowStates;
   }, [rowStates, rowFilter]);
 
@@ -192,6 +211,23 @@ export function ReviewStep({
     );
   }
 
+  if (status === "failed") {
+    return (
+      <Card className="flex flex-col gap-4">
+        <h2 className="text-[15px] font-semibold text-ink">Couldn&apos;t check this file</h2>
+        <p className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger" role="alert">
+          Checking the {parsedTotal} rows against your existing transactions failed: {loadError}. Nothing was
+          imported.
+        </p>
+        <div>
+          <Button variant="ghost" type="button" onClick={onBack}>
+            Back
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
   const canContinue = flags.every((f) => !isFlagBlocking(f) || isFlagResolved(f));
 
   return (
@@ -199,7 +235,7 @@ export function ReviewStep({
       <div>
         <h2 className="text-[15px] font-semibold text-ink">Review before importing</h2>
         <p className="mt-1 text-[13px] text-muted">
-          Rows already in Nudge are unchecked — override anything that doesn&apos;t look right.
+          Rows already in Nudge are unchecked — override anything that doesn&apos;t look right. Every row in the file is accounted for below.
         </p>
       </div>
 
@@ -285,14 +321,44 @@ export function ReviewStep({
         </div>
       )}
 
-      <div className="flex items-center gap-4 text-[13px]">
+      {!tally.balanced && (
+        <p className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger" role="alert">
+          The row counts don&apos;t add up: the file has {tally.total} rows but {tally.newCount} new +{" "}
+          {tally.alreadyImportedCount} already imported + {tally.rejectedCount} rejected ={" "}
+          {tally.newCount + tally.alreadyImportedCount + tally.rejectedCount}. Don&apos;t import this file — please
+          report it.
+        </p>
+      )}
+
+      {rejected.length > 0 && (
+        <div className="rounded-2xl border border-danger bg-canvas p-4">
+          <p className="text-[14px] font-medium text-foreground">
+            {`${rejected.length} row${rejected.length === 1 ? "" : "s"} can't be imported`}
+          </p>
+          <p className="mt-1 text-[13px] text-muted">
+            These rows were read from the file but couldn&apos;t be turned into transactions, so they will{" "}
+            <span className="font-medium">not</span> be imported.{" "}
+            <button
+              type="button"
+              onClick={() => setRowFilter("rejected")}
+              className="font-medium text-violet-600 hover:underline"
+            >
+              Show them with the reason
+            </button>
+            , fix the file or the column mapping, and import again.
+          </p>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
         <button
           type="button"
           onClick={() => setRowFilter("all")}
           className={`font-medium ${rowFilter === "all" ? "text-foreground" : "text-muted hover:text-foreground"}`}
         >
-          {rowStates.length} total
+          {tally.total} in file
         </button>
+        <span className="text-muted-2">=</span>
         <button
           type="button"
           onClick={() => setRowFilter("new")}
@@ -300,12 +366,23 @@ export function ReviewStep({
         >
           {newCount} new
         </button>
+        <span className="text-muted-2">+</span>
         <button
           type="button"
           onClick={() => setRowFilter("duplicate")}
           className={`font-medium ${rowFilter === "duplicate" ? "text-foreground" : "text-muted hover:text-foreground"}`}
         >
           {duplicateCount} already imported
+        </button>
+        <span className="text-muted-2">+</span>
+        <button
+          type="button"
+          onClick={() => setRowFilter("rejected")}
+          className={`font-medium ${
+            rowFilter === "rejected" ? "text-danger" : rejected.length > 0 ? "text-danger" : "text-muted hover:text-foreground"
+          }`}
+        >
+          {rejected.length} rejected
         </button>
       </div>
 
@@ -318,6 +395,45 @@ export function ReviewStep({
             Select none
           </button>
         </div>
+        {rowFilter === "rejected" ? (
+          <div className="max-h-80 overflow-y-auto themed-scrollbar">
+            {rejected.length === 0 ? (
+              <p className="px-3 py-6 text-center text-[13px] text-muted">No rejected rows.</p>
+            ) : (
+              <table className="w-full table-fixed text-left text-[12.5px]">
+                <colgroup>
+                  <col style={{ width: "9%" }} />
+                  <col style={{ width: "15%" }} />
+                  <col style={{ width: "24%" }} />
+                  <col style={{ width: "14%" }} />
+                  <col style={{ width: "38%" }} />
+                </colgroup>
+                <thead>
+                  <tr className="sticky top-0 z-10 border-b border-border bg-canvas">
+                    <th className="px-3 py-2 text-[11px] font-medium tracking-wide text-muted uppercase">Row</th>
+                    <th className="px-2 py-2 text-[11px] font-medium tracking-wide text-muted uppercase">Date</th>
+                    <th className="px-2 py-2 text-[11px] font-medium tracking-wide text-muted uppercase">Recipient</th>
+                    <th className="px-2 py-2 text-right text-[11px] font-medium tracking-wide text-muted uppercase">Amount</th>
+                    <th className="px-2 py-2 text-[11px] font-medium tracking-wide text-muted uppercase">Why</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rejected.map((r) => (
+                    <tr key={r.rowNumber} className="border-b border-border align-top last:border-0">
+                      <td className="px-3 py-1.5 text-muted">{r.rowNumber}</td>
+                      <td className="whitespace-nowrap px-2 py-1.5 text-muted">{r.date || "—"}</td>
+                      <td className="truncate px-2 py-1.5 text-foreground">{r.recipient || "—"}</td>
+                      <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-foreground">
+                        {r.amount || "—"}
+                      </td>
+                      <td className="px-2 py-1.5 text-danger">{r.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        ) : (
         <div className="max-h-80 overflow-y-auto themed-scrollbar">
           <table className="w-full table-fixed text-left text-[12.5px]">
             <colgroup>
@@ -374,6 +490,7 @@ export function ReviewStep({
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       {submitError && (
@@ -394,7 +511,7 @@ export function ReviewStep({
           disabled={!canContinue || selectedCount === 0}
           onClick={() =>
             onConfirm(
-              rowStates.filter((r) => r.selected).map((r) => ({
+              rowStates.map((r) => ({
                 date: r.date,
                 amount: r.amount,
                 recipient: r.recipient,
@@ -402,6 +519,9 @@ export function ReviewStep({
                 counterpartyIban: r.counterpartyIban,
                 hasPreciseTime: r.hasPreciseTime,
                 recurringReference: r.recurringReference,
+                bankReference: r.bankReference,
+                selected: r.selected,
+                overrideDuplicate: r.selected && r.isDuplicate,
               })),
               bookOverrides,
             )

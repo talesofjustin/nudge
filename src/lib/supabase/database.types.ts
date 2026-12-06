@@ -47,6 +47,8 @@ export type SavedColumnMapping = {
   description: string | null;
   sign: string | null;
   counterpartyIban: string | null;
+  // Absent on mappings saved before bank references were supported.
+  reference?: string | null;
   decimalSeparator: DecimalSeparator;
   expenseValue: string | null;
 };
@@ -158,6 +160,7 @@ export type Database = {
           recurring_group_id: string | null;
           recurring_reference: string | null;
           import_id: string | null;
+          bank_reference: string | null;
           created_at: string;
         };
         Insert: {
@@ -179,6 +182,7 @@ export type Database = {
           recurring_group_id?: string | null;
           recurring_reference?: string | null;
           import_id?: string | null;
+          bank_reference?: string | null;
           created_at?: string;
         };
         Update: {
@@ -200,6 +204,7 @@ export type Database = {
           recurring_group_id?: string | null;
           recurring_reference?: string | null;
           import_id?: string | null;
+          bank_reference?: string | null;
           created_at?: string;
         };
         Relationships: [];

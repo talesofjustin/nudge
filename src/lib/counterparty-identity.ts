@@ -39,6 +39,21 @@ export function transactionMatchKey(tx: {
   counterpartyIban?: string | null;
 }): string {
   const counterparty = identityKey({ recipient: tx.recipient, counterpartyIban: tx.counterpartyIban }) ?? "";
-  const dateComponent = tx.hasPreciseTime ? tx.occurredAt : tx.occurredAt.slice(0, 10);
-  return `${dateComponent}|${tx.amount}|${counterparty}`;
+  return `${matchDateComponent(tx.occurredAt, tx.hasPreciseTime)}|${matchAmountComponent(tx.amount)}|${counterparty}`;
+}
+
+// A file row carries "2026-11-24T14:03:00.000Z" while the same instant read
+// back from Postgres is "2026-11-24T14:03:00+00:00" — comparing the raw
+// strings would never match, so precise timestamps are normalized first.
+function matchDateComponent(occurredAt: string, hasPreciseTime: boolean): string {
+  if (!hasPreciseTime) return occurredAt.slice(0, 10);
+  const parsed = new Date(occurredAt);
+  return Number.isNaN(parsed.getTime()) ? occurredAt : parsed.toISOString();
+}
+
+// The sign is part of the identity on purpose: a +2000 and a -2000 on the
+// same day with the same counterparty are two different transactions (a
+// payment and its refund), never duplicates of each other.
+function matchAmountComponent(amount: number): string {
+  return amount.toFixed(2);
 }

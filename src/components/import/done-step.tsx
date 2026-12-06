@@ -12,14 +12,18 @@ import { formatStatementPeriod } from "@/lib/statement-period";
 export function DoneStep({
   count,
   accountName,
-  skippedCount,
+  alreadyImportedCount,
+  deselectedCount,
+  rejectedCount,
   statementStartDate,
   statementEndDate,
   onImportAnother,
 }: {
   count: number;
   accountName: string;
-  skippedCount: number;
+  alreadyImportedCount: number;
+  deselectedCount: number;
+  rejectedCount: number;
   statementStartDate: string | null;
   statementEndDate: string | null;
   onImportAnother: () => void;
@@ -61,9 +65,11 @@ export function DoneStep({
           </span>{" "}
           imported to <span className="font-medium text-foreground">{accountName}</span>
         </p>
-        {skippedCount > 0 && (
-          <p>
-            {skippedCount} row{skippedCount === 1 ? "" : "s"} skipped
+        {alreadyImportedCount > 0 && <p>{alreadyImportedCount} already imported before</p>}
+        {deselectedCount > 0 && <p>{deselectedCount} left out by you</p>}
+        {rejectedCount > 0 && (
+          <p className="font-medium text-danger">
+            {rejectedCount} row{rejectedCount === 1 ? "" : "s"} could not be read and {rejectedCount === 1 ? "was" : "were"} not imported
           </p>
         )}
         {statementPeriod && <p>Statement period: {statementPeriod}</p>}

@@ -1,6 +1,7 @@
 import type { DecimalSeparator } from "@/lib/supabase/database.types";
 import { extractCounterpartyIban, extractTransactionTime, extractRecurringReference } from "@/lib/parse-raw-description";
 import { normalizeIban } from "@/lib/counterparty-identity";
+import type { ImportRow, RejectedRow } from "@/lib/import-matching";
 
 export type ParsedRow = Record<string, string>;
 
@@ -17,14 +18,30 @@ export type ColumnMapping = {
   // "Tegenrekening"). When absent, it's parsed from the description's
   // embedded "IBAN:" field instead — see lib/parse-raw-description.ts.
   counterpartyIban: string | null;
+  // Optional bank reference column (e.g. Knab's "Referentie"). Used to tell
+  // apart otherwise identical transactions when re-importing.
+  reference: string | null;
 };
 
-const DATE_HINTS = ["date", "datum", "posted", "transaction date"];
+const DATE_HINTS = ["transactiedatum", "date", "datum", "posted", "transaction date"];
 const AMOUNT_HINTS = ["amount", "bedrag", "value", "debit", "credit", "total"];
-const RECIPIENT_HINTS = ["payee", "recipient", "merchant", "naam", "name"];
-const DESCRIPTION_HINTS = ["description", "mededeling", "memo", "note", "details"];
-const SIGN_HINTS = ["af bij", "af/bij", "debit/credit", "credit/debit", "dr/cr", "cr/dr", "type"];
-const COUNTERPARTY_IBAN_HINTS = ["tegenrekening", "counterparty", "counter party", "iban"];
+const RECIPIENT_HINTS = ["payee", "recipient", "merchant", "tegenrekeninghouder", "naam", "name"];
+const DESCRIPTION_HINTS = ["description", "mededeling", "memo", "note", "details", "omschrijving"];
+const SIGN_HINTS = [
+  "af bij",
+  "af/bij",
+  "debit/credit",
+  "credit/debit",
+  "creditdebet",
+  "debetcredit",
+  "credit/debet",
+  "debet/credit",
+  "dr/cr",
+  "cr/dr",
+  "type",
+];
+const COUNTERPARTY_IBAN_HINTS = ["tegenrekeningnummer", "tegenrekening", "counterparty", "counter party", "iban"];
+const REFERENCE_HINTS = ["referentie", "reference", "transaction id", "transactie id"];
 
 function guessColumn(headers: string[], hints: string[]): string | null {
   const lower = headers.map((h) => h.toLowerCase());
@@ -43,6 +60,7 @@ export function guessColumnMapping(headers: string[]): ColumnMapping {
     description: guessColumn(headers, DESCRIPTION_HINTS),
     sign: guessColumn(headers, SIGN_HINTS),
     counterpartyIban: guessColumn(headers, COUNTERPARTY_IBAN_HINTS),
+    reference: guessColumn(headers, REFERENCE_HINTS),
   };
 }
 
@@ -128,7 +146,7 @@ export function parseAmount(
 }
 
 // Tolerant date parser. Handles ISO (YYYY-MM-DD), unseparated YYYYMMDD (e.g.
-// ING NL exports), and MM/DD/YYYY explicitly, then falls back to the native
+// ING NL exports), day-first DD-MM-YYYY / DD.MM.YYYY (Knab), and MM/DD/YYYY explicitly, then falls back to the native
 // parser for anything else recognisable (e.g. "Jan 5, 2026"). Slash-separated
 // dates are assumed US-style (MM/DD/YYYY) — genuinely ambiguous otherwise.
 // `timezone` (an IANA identifier) only affects the free-text fallback branch:
@@ -151,6 +169,22 @@ export function parseDate(raw: string | undefined, timezone = "UTC"): string | n
     const [, y, m, d] = compactMatch;
     const date = new Date(`${y}-${m}-${d}T00:00:00Z`);
     if (!Number.isNaN(date.getTime())) return date.toISOString();
+  }
+
+  // Day-first with a dash or dot (Knab "24-11-2026", "24.11.2026"). Must be
+  // handled explicitly: left to the native fallback below, "24-11-2026" is
+  // rejected and "05-11-2026" is silently read as May 11th. An impossible
+  // date (31-02-2026, 13th month) is rejected rather than rolled over.
+  const european = value.match(/^(\d{1,2})[-.](\d{1,2})[-.](\d{4})(?!\d)/);
+  if (european) {
+    const [, d, m, y] = european;
+    const day = Number(d);
+    const month = Number(m);
+    const date = new Date(Date.UTC(Number(y), month - 1, day));
+    if (date.getUTCFullYear() === Number(y) && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
+      return date.toISOString();
+    }
+    return null;
   }
 
   const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/;
@@ -214,7 +248,11 @@ export type MappedRow = {
   counterpartyIban: string | null;
   hasPreciseTime: boolean;
   recurringReference: string | null;
+  reference: string | null;
   valid: boolean;
+  // Why the row can't be imported (null when valid). Always set for an
+  // invalid row so a rejected row is never unexplained.
+  rejectReason: string | null;
 };
 
 export function mapRows(
@@ -228,10 +266,27 @@ export function mapRows(
       ? parseAmount(raw[mapping.amount], options.decimalSeparator)
       : null;
 
+    const reasons: string[] = [];
+    if (!mapping.date) reasons.push("no date column is mapped");
+    else if (date === null) {
+      const rawDate = raw[mapping.date]?.trim();
+      reasons.push(rawDate ? `date "${rawDate}" isn't a recognised date` : "date is empty");
+    }
+    if (!mapping.amount) reasons.push("no amount column is mapped");
+    else if (amount === null) {
+      const rawAmount = raw[mapping.amount]?.trim();
+      reasons.push(rawAmount ? `amount "${rawAmount}" isn't a number` : "amount is empty");
+    }
+
     if (amount !== null && mapping.sign && options.expenseValue !== null) {
       const signValue = raw[mapping.sign]?.trim();
-      const isExpense = signValue === options.expenseValue;
-      amount = isExpense ? -Math.abs(amount) : Math.abs(amount);
+      if (!signValue) {
+        // Without this the row would silently be treated as income.
+        reasons.push("the debit/credit column is empty, so the sign can't be determined");
+        amount = null;
+      } else {
+        amount = signValue === options.expenseValue ? -Math.abs(amount) : Math.abs(amount);
+      }
     }
 
     const recipient = mapping.recipient ? cleanField(raw[mapping.recipient]) : null;
@@ -253,6 +308,9 @@ export function mapRows(
     }
 
     const recurringReference = extractRecurringReference(description);
+    const reference = mapping.reference ? cleanField(raw[mapping.reference]) : null;
+    const rejectReason =
+      reasons.length > 0 ? reasons[0].charAt(0).toUpperCase() + reasons.join("; ").slice(1) : null;
 
     return {
       raw,
@@ -263,7 +321,44 @@ export function mapRows(
       counterpartyIban,
       hasPreciseTime,
       recurringReference,
-      valid: date !== null && amount !== null,
+      reference,
+      valid: rejectReason === null,
+      rejectReason,
     };
   });
+}
+
+// The one place valid and invalid rows are separated. Every parsed row lands
+// in exactly one of the two lists, so `rows.length + rejected.length` always
+// equals the number of rows the file parser produced. `rowNumber` counts
+// data rows (the header isn't row 1).
+export function splitMappedRows(
+  mapped: MappedRow[],
+  mapping: ColumnMapping,
+): { rows: ImportRow[]; rejected: RejectedRow[] } {
+  const rows: ImportRow[] = [];
+  const rejected: RejectedRow[] = [];
+  mapped.forEach((r, i) => {
+    if (r.valid) {
+      rows.push({
+        date: r.date!,
+        amount: r.amount!,
+        recipient: r.recipient,
+        description: r.description,
+        counterpartyIban: r.counterpartyIban,
+        hasPreciseTime: r.hasPreciseTime,
+        recurringReference: r.recurringReference,
+        bankReference: r.reference,
+      });
+    } else {
+      rejected.push({
+        rowNumber: i + 1,
+        reason: r.rejectReason ?? "Unknown problem with this row",
+        date: (mapping.date ? r.raw[mapping.date] : "")?.trim() ?? "",
+        amount: (mapping.amount ? r.raw[mapping.amount] : "")?.trim() ?? "",
+        recipient: (mapping.recipient ? r.raw[mapping.recipient] : "")?.trim() ?? "",
+      });
+    }
+  });
+  return { rows, rejected };
 }

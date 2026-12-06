@@ -10,10 +10,11 @@ import {
   guessDecimalSeparator,
   guessExpenseValue,
   mapRows,
+  splitMappedRows,
   type ColumnMapping,
   type ParsedRow,
 } from "@/lib/csv";
-import type { ImportRow } from "@/app/(app)/import/actions";
+import type { ImportRow, RejectedRow } from "@/lib/import-matching";
 import type { DecimalSeparator } from "@/lib/supabase/database.types";
 
 const UNSET = "__unset__";
@@ -24,6 +25,7 @@ const FIELDS: { key: keyof ColumnMapping; label: string; required: boolean }[] =
   { key: "recipient", label: "Recipient", required: false },
   { key: "description", label: "Description", required: false },
   { key: "counterpartyIban", label: "Counterparty account", required: false },
+  { key: "reference", label: "Bank reference", required: false },
 ];
 
 type Props = {
@@ -36,10 +38,11 @@ type Props = {
   onBack: () => void;
   onConfirm: (
     validRows: ImportRow[],
-    skippedCount: number,
+    rejected: RejectedRow[],
     decimalSeparator: DecimalSeparator,
     expenseValue: string | null,
   ) => void;
+  notice?: string | null;
   submitError: string | null;
 };
 
@@ -52,10 +55,11 @@ export function MappingStep({
   defaultDecimalSeparator,
   onBack,
   onConfirm,
+  notice = null,
   submitError,
 }: Props) {
   const [decimalSeparator, setDecimalSeparator] = useState<DecimalSeparator>(() => {
-    const samples = mapping.amount ? rows.slice(0, 20).map((r) => r[mapping.amount!]) : [];
+    const samples = mapping.amount ? rows.map((r) => r[mapping.amount!]) : [];
     return guessDecimalSeparator(samples) ?? defaultDecimalSeparator ?? "period";
   });
 
@@ -80,9 +84,12 @@ export function MappingStep({
     () => mapRows(rows, mapping, { decimalSeparator, timezone, expenseValue }),
     [rows, mapping, decimalSeparator, timezone, expenseValue],
   );
-  const validRows = mapped.filter((r) => r.valid);
-  const skippedCount = mapped.length - validRows.length;
+  const { rows: validRows, rejected } = useMemo(() => splitMappedRows(mapped, mapping), [mapped, mapping]);
   const canConfirm = mapping.date !== null && mapping.amount !== null && validRows.length > 0;
+  // A bank that exports unsigned amounts plus a debit/credit column looks
+  // fine until every amount imports as income — flag it before that happens.
+  const allPositive =
+    !mapping.sign && validRows.length >= 5 && validRows.every((r) => r.amount > 0);
 
   return (
     <Card className="flex flex-col gap-6">
@@ -93,7 +100,13 @@ export function MappingStep({
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+      {notice && (
+        <p className="rounded-xl border border-border bg-canvas px-4 py-3 text-[13px] text-foreground" role="status">
+          {notice}
+        </p>
+      )}
+
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         {FIELDS.map((f) => (
           <Select
             key={f.key}
@@ -191,15 +204,37 @@ export function MappingStep({
       </div>
 
       <p className="text-[13px] text-muted">
-        {validRows.length} row{validRows.length === 1 ? "" : "s"} ready to import
-        {skippedCount > 0 && (
+        {rows.length} row{rows.length === 1 ? "" : "s"} in file · {validRows.length} ready to review
+        {rejected.length > 0 && (
           <>
             {" "}
-            · {skippedCount} row{skippedCount === 1 ? "" : "s"} will be skipped (missing
-            or invalid date/amount)
+            · <span className="font-medium text-danger">{rejected.length} can&apos;t be read</span>
           </>
         )}
       </p>
+
+      {allPositive && (
+        <p className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger" role="alert">
+          Every amount in this file is positive, so everything would import as income. If your bank uses a
+          separate debit/credit column, choose it above.
+        </p>
+      )}
+
+      {rejected.length > 0 && (
+        <div className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger" role="alert">
+          <p className="font-medium">
+            {rejected.length} row{rejected.length === 1 ? "" : "s"} can&apos;t be imported with this mapping:
+          </p>
+          <ul className="mt-1 list-disc pl-5">
+            {rejected.slice(0, 5).map((r) => (
+              <li key={r.rowNumber}>
+                Row {r.rowNumber}: {r.reason}
+              </li>
+            ))}
+          </ul>
+          {rejected.length > 5 && <p className="mt-1">…and {rejected.length - 5} more (all listed on the next step).</p>}
+        </div>
+      )}
 
       {submitError && (
         <p className="text-sm text-danger" role="alert">
@@ -215,20 +250,7 @@ export function MappingStep({
           type="button"
           disabled={!canConfirm}
           onClick={() =>
-            onConfirm(
-              validRows.map((r) => ({
-                date: r.date!,
-                amount: r.amount!,
-                recipient: r.recipient,
-                description: r.description,
-                counterpartyIban: r.counterpartyIban,
-                hasPreciseTime: r.hasPreciseTime,
-                recurringReference: r.recurringReference,
-              })),
-              skippedCount,
-              decimalSeparator,
-              expenseValue,
-            )
+            onConfirm(validRows, rejected, decimalSeparator, expenseValue)
           }
         >
           Review {validRows.length} transaction{validRows.length === 1 ? "" : "s"}

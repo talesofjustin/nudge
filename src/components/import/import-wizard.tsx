@@ -12,13 +12,13 @@ import { ReviewStep } from "@/components/import/review-step";
 import { DoneStep } from "@/components/import/done-step";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
 import type { BookInfo } from "@/components/transactions/book-picker";
-import { guessColumnMapping, mapRows, type ColumnMapping, type ParsedRow } from "@/lib/csv";
+import { guessColumnMapping, mapRows, splitMappedRows, type ColumnMapping, type ParsedRow } from "@/lib/csv";
 import {
   importTransactions,
   saveColumnMapping,
   type ImportAccountOption,
-  type ImportRow,
 } from "@/app/(app)/import/actions";
+import type { ImportRow, ImportSubmitRow, RejectedRow } from "@/lib/import-matching";
 import { upsertUserSettings, type UserSettings } from "@/lib/user-settings";
 import type { DecimalSeparator } from "@/lib/supabase/database.types";
 
@@ -29,6 +29,7 @@ const EMPTY_MAPPING: ColumnMapping = {
   description: null,
   sign: null,
   counterpartyIban: null,
+  reference: null,
 };
 
 export function ImportWizard({
@@ -55,8 +56,11 @@ export function ImportWizard({
   const [showMappingUi, setShowMappingUi] = useState(false);
   const [usedSavedMapping, setUsedSavedMapping] = useState(false);
 
+  const [parsedTotal, setParsedTotal] = useState(0);
+  const [mappingNotice, setMappingNotice] = useState<string | null>(null);
+
   const [pendingRows, setPendingRows] = useState<ImportRow[]>([]);
-  const [pendingSkippedCount, setPendingSkippedCount] = useState(0);
+  const [pendingRejected, setPendingRejected] = useState<RejectedRow[]>([]);
   const [usedMapping, setUsedMapping] = useState<ColumnMapping | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
@@ -65,6 +69,9 @@ export function ImportWizard({
     count: number;
     accountName: string;
     skippedCount: number;
+    alreadyImportedCount: number;
+    deselectedCount: number;
+    rejectedCount: number;
     statementStartDate: string | null;
     statementEndDate: string | null;
   } | null>(null);
@@ -97,8 +104,20 @@ export function ImportWizard({
         setParsedRows(results.data);
         setHeaders(fields);
 
+        setParsedTotal(results.data.length);
+        setMappingNotice(null);
+
         const saved = selectedAccount?.columnMapping;
-        if (saved) {
+        const guessed = guessColumnMapping(fields);
+        // A mapping saved for this account may not fit this file (a different
+        // bank's export, renamed columns). Applying it anyway would reject
+        // every row, so fall back to the mapping step and say why.
+        const missingColumns = saved
+          ? [saved.date, saved.amount, saved.recipient, saved.description, saved.sign, saved.counterpartyIban, saved.reference]
+              .filter((c): c is string => !!c && !fields.includes(c))
+          : [];
+
+        if (saved && missingColumns.length === 0) {
           const savedMapping: ColumnMapping = {
             date: saved.date,
             amount: saved.amount,
@@ -106,30 +125,27 @@ export function ImportWizard({
             description: saved.description,
             sign: saved.sign,
             counterpartyIban: saved.counterpartyIban,
+            // Mappings saved before references existed have no key at all.
+            reference: saved.reference === undefined ? guessed.reference : saved.reference,
           };
           const mapped = mapRows(results.data, savedMapping, {
             decimalSeparator: saved.decimalSeparator,
             timezone,
             expenseValue: saved.expenseValue,
           });
-          const validRows = mapped.filter((r) => r.valid);
-          setPendingRows(
-            validRows.map((r) => ({
-              date: r.date!,
-              amount: r.amount!,
-              recipient: r.recipient,
-              description: r.description,
-              counterpartyIban: r.counterpartyIban,
-              hasPreciseTime: r.hasPreciseTime,
-              recurringReference: r.recurringReference,
-            })),
-          );
-          setPendingSkippedCount(mapped.length - validRows.length);
+          const split = splitMappedRows(mapped, savedMapping);
+          setPendingRows(split.rows);
+          setPendingRejected(split.rejected);
           setUsedSavedMapping(true);
           setUsedMapping(savedMapping);
           setStep("review");
         } else {
-          setMapping(guessColumnMapping(fields));
+          if (saved) {
+            setMappingNotice(
+              `This account's saved column mapping doesn't match this file (missing: ${missingColumns.join(", ")}). Check the mapping below.`,
+            );
+          }
+          setMapping(guessed);
           setShowMappingUi(true);
         }
       },
@@ -142,7 +158,7 @@ export function ImportWizard({
 
   async function handleMappingConfirm(
     validRows: ImportRow[],
-    skippedCount: number,
+    rejected: RejectedRow[],
     decimalSeparator: DecimalSeparator,
     expenseValue: string | null,
   ) {
@@ -150,7 +166,7 @@ export function ImportWizard({
       void saveColumnMapping(accountId, { ...mapping, decimalSeparator, expenseValue });
     }
     setPendingRows(validRows);
-    setPendingSkippedCount(skippedCount);
+    setPendingRejected(rejected);
     setUsedSavedMapping(false);
     setUsedMapping(mapping);
     setShowMappingUi(false);
@@ -163,13 +179,13 @@ export function ImportWizard({
     setStep("upload");
   }
 
-  async function handleFinalConfirm(selectedRows: ImportRow[], bookOverrides: Record<string, string>) {
+  async function handleFinalConfirm(submitRows: ImportSubmitRow[], bookOverrides: Record<string, string>) {
     if (!accountId) return;
     setSubmitting(true);
     setSubmitError(null);
     let res: Awaited<ReturnType<typeof importTransactions>>;
     try {
-      res = await importTransactions(accountId, selectedRows, fileName, pendingSkippedCount, bookOverrides);
+      res = await importTransactions(accountId, submitRows, fileName, pendingRejected.length, bookOverrides);
     } catch (err) {
       // A rejected server action (timeout, network drop) never reaches the
       // action's own error handling — surface it instead of silently
@@ -192,6 +208,9 @@ export function ImportWizard({
       count: res.count,
       accountName: res.accountName,
       skippedCount: res.skippedCount,
+      alreadyImportedCount: res.alreadyImportedCount,
+      deselectedCount: res.deselectedCount,
+      rejectedCount: res.rejectedCount,
       statementStartDate: res.statementStartDate,
       statementEndDate: res.statementEndDate,
     });
@@ -207,7 +226,9 @@ export function ImportWizard({
     setShowMappingUi(false);
     setUsedSavedMapping(false);
     setPendingRows([]);
-    setPendingSkippedCount(0);
+    setPendingRejected([]);
+    setParsedTotal(0);
+    setMappingNotice(null);
     setSubmitError(null);
     setResult(null);
     setStep("account");
@@ -252,6 +273,7 @@ export function ImportWizard({
                 setStep("account");
               }}
               onConfirm={handleMappingConfirm}
+              notice={mappingNotice}
               submitError={submitError}
             />
           )}
@@ -259,6 +281,8 @@ export function ImportWizard({
           {step === "review" && (
             <ReviewStep
               rows={pendingRows}
+              rejected={pendingRejected}
+              parsedTotal={parsedTotal}
               accountId={accountId!}
               books={books}
               mapping={usedMapping}
@@ -276,7 +300,9 @@ export function ImportWizard({
             <DoneStep
               count={result.count}
               accountName={result.accountName}
-              skippedCount={result.skippedCount}
+              alreadyImportedCount={result.alreadyImportedCount}
+              deselectedCount={result.deselectedCount}
+              rejectedCount={result.rejectedCount}
               statementStartDate={result.statementStartDate}
               statementEndDate={result.statementEndDate}
               onImportAnother={handleImportAnother}

@@ -708,14 +708,37 @@ export async function getDuplicateGroups(): Promise<DuplicateGroup[]> {
   } = await supabase.auth.getUser();
   if (!user) return [];
 
-  const { data } = await supabase
-    .from("transactions")
-    .select(
-      "id, account_id, occurred_at, has_precise_time, amount, recipient, counterparty_iban, description, raw_description, created_at",
-    )
-    .eq("user_id", user.id);
-
-  if (!data) return [];
+  // PostgREST caps one response at 1000 rows; without paging, duplicates
+  // among the rest of a larger history would never be found.
+  const data: {
+    id: string;
+    account_id: string;
+    occurred_at: string;
+    has_precise_time: boolean;
+    amount: number;
+    recipient: string | null;
+    counterparty_iban: string | null;
+    description: string | null;
+    raw_description: string | null;
+    created_at: string;
+  }[] = [];
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data: page, error } = await supabase
+      .from("transactions")
+      .select(
+        "id, account_id, occurred_at, has_precise_time, amount, recipient, counterparty_iban, description, raw_description, created_at",
+      )
+      .eq("user_id", user.id)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) {
+      console.error("[duplicates] could not read transactions:", error);
+      return [];
+    }
+    data.push(...page);
+    if (page.length < PAGE) break;
+  }
 
   const groups = new Map<string, DuplicateGroup>();
   for (const tx of data) {
