@@ -167,7 +167,20 @@ export function ImportWizard({
     if (!accountId) return;
     setSubmitting(true);
     setSubmitError(null);
-    const res = await importTransactions(accountId, selectedRows, fileName, pendingSkippedCount, bookOverrides);
+    let res: Awaited<ReturnType<typeof importTransactions>>;
+    try {
+      res = await importTransactions(accountId, selectedRows, fileName, pendingSkippedCount, bookOverrides);
+    } catch (err) {
+      // A rejected server action (timeout, network drop) never reaches the
+      // action's own error handling — surface it instead of silently
+      // returning to the review step.
+      console.error("[import] action rejected:", err);
+      setSubmitting(false);
+      setSubmitError(
+        "The import request didn't complete (it may have timed out). Some rows may have been written — retrying is safe, rows already imported are skipped.",
+      );
+      return;
+    }
     setSubmitting(false);
 
     if (!res.success) {
@@ -255,6 +268,7 @@ export function ImportWizard({
                 if (!usedSavedMapping) setShowMappingUi(true);
               }}
               onConfirm={handleFinalConfirm}
+              submitError={submitError}
             />
           )}
 

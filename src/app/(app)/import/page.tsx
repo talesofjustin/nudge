@@ -7,6 +7,10 @@ import { ImportHistory } from "@/components/import/import-history";
 import { ImportReviewQueue } from "@/components/import/import-review-queue";
 import { PageHeader } from "@/components/ui/page-header";
 
+// Applies to the Server Actions used on this page (previews, checks, import).
+// 60s is the Vercel Hobby ceiling; large imports are batched to stay well under it.
+export const maxDuration = 60;
+
 export default async function ImportPage() {
   const supabase = await createClient();
 

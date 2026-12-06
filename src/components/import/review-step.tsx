@@ -73,6 +73,7 @@ export function ReviewStep({
   onEditMapping,
   onBack,
   onConfirm,
+  submitError = null,
 }: {
   rows: ImportRow[];
   accountId: string;
@@ -81,6 +82,7 @@ export function ReviewStep({
   onEditMapping: () => void;
   onBack: () => void;
   onConfirm: (selectedRows: ImportRow[], bookOverrides: Record<string, string>) => void;
+  submitError?: string | null;
 }) {
   const [status, setStatus] = useState<"checking" | "ready">("checking");
   const [flags, setFlags] = useState<FlagState[]>([]);
@@ -373,6 +375,15 @@ export function ReviewStep({
           </table>
         </div>
       </div>
+
+      {submitError && (
+        <p
+          className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger"
+          role="alert"
+        >
+          {submitError}
+        </p>
+      )}
 
       <div className="flex items-center justify-between">
         <Button variant="ghost" type="button" onClick={onBack}>
