@@ -8,6 +8,7 @@ import { TransactionsToolbar } from "@/components/transactions/transactions-tool
 import { ContextStrip } from "@/components/transactions/context-strip";
 import { TransactionRow } from "@/components/transactions/transaction-row";
 import { DuplicateReview } from "@/components/transactions/duplicate-review";
+import { useScrollStableList } from "@/components/transactions/use-scroll-stable-list";
 import type { CategoryInfo } from "@/components/transactions/category-badge";
 import type { BookInfo } from "@/components/transactions/book-picker";
 import {
@@ -177,6 +178,12 @@ export function TransactionsView({
       return true;
     })
     .sort((a, b) => (isReviewingImport ? Number(isRowResolved(a)) - Number(isRowResolved(b)) : 0));
+
+  // Rows leaving the list must not move the viewport (see the hook). The
+  // reservation starts over whenever the view itself changes.
+  const { listRef, lock: lockListHeight } = useScrollStableList(
+    `${showOnlyNeedsReview}|${showOnlyUnreviewed}|${JSON.stringify(filters)}`,
+  );
 
   // The `indeterminate` visual state has no JSX prop — it's DOM-property
   // only, so it has to be imperatively synced onto the checkbox element.
@@ -501,7 +508,7 @@ export function TransactionsView({
   const columns = getColumns(showBookFeature);
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3" onPointerDownCapture={lockListHeight} onKeyDownCapture={lockListHeight}>
       {isReviewingImport && importContext && (
         <div
           className={`shadow-soft flex items-center justify-between gap-3 rounded-xl border px-4 py-3 transition-colors ${
@@ -531,7 +538,7 @@ export function TransactionsView({
         </div>
       )}
 
-      <div className="shadow-soft overflow-hidden rounded-xl border border-border bg-surface">
+      <div className="shadow-soft overflow-clip rounded-xl border border-border bg-surface">
         <div className="border-b border-border">
           <TransactionsToolbar
           accounts={accounts}
@@ -606,7 +613,7 @@ export function TransactionsView({
               </p>
             )
           ) : (
-            <div className="overflow-x-auto">
+            <div ref={listRef} className="overflow-x-auto">
               <table className="w-full table-fixed border-collapse text-left">
                 <colgroup>
                   {columns.map((col, i) => (

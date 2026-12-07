@@ -105,8 +105,11 @@ export function ContextStrip({
   onConfirmDelete: () => void;
   onMarkReviewed: () => void;
 }) {
+  // A fragment, not a wrapper div: the selection bar below is `sticky`, and a
+  // sticky element only sticks within its parent — a wrapper just 44px tall
+  // would pin it nowhere, leaving "Mark as reviewed" scrolled out of reach.
   return (
-    <div className="border-b border-border">
+    <>
       {duplicateCount > 0 && !duplicateBannerDismissed && (
         <div className="flex items-center justify-between gap-3 border-b border-border bg-canvas px-4 py-2">
           <span className="text-[12.5px] text-foreground">
@@ -132,8 +135,8 @@ export function ContextStrip({
           shifts down to match this row's height (h-11) so the two don't
           overlap once both are pinned to the viewport top. */}
       <div
-        className={`flex h-11 items-center justify-between gap-3 bg-canvas px-4 ${
-          selectedCount > 0 ? "sticky top-0 z-20 border-b border-border" : ""
+        className={`flex h-11 items-center justify-between gap-3 border-b border-border bg-canvas px-4 ${
+          selectedCount > 0 ? "sticky top-0 z-20" : ""
         }`}
       >
         <span className="text-[12.5px] text-muted">
@@ -198,6 +201,6 @@ export function ContextStrip({
           </div>
         )}
       </div>
-    </div>
+    </>
   );
 }
