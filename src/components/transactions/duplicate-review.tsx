@@ -113,9 +113,7 @@ export function DuplicateReview({
         {groups.map((g) => (
           <div key={g.key} className="px-4 py-3">
             <div className="flex items-center justify-between gap-3">
-              <p className="text-[11px] text-muted-2">
-                Matched on {g.matchedOn === "date-time" ? "date, time, amount, and recipient" : "date, amount, and recipient"}
-              </p>
+              <p className="text-[11px] text-muted-2">{g.reason}</p>
               <Button variant="ghost" type="button" size="sm" onClick={() => keepAll(g)} disabled={saving}>
                 Keep all, not duplicates
               </Button>

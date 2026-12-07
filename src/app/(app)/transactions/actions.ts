@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { clusterByIdentifiers, explainMatch } from "@/lib/duplicate-matching";
 import { buildOwnAccountSet, isTransferRecipient, normalizeRecipient } from "@/lib/known-recipients";
 import { identityKey, normalizeIban, transactionMatchKey } from "@/lib/counterparty-identity";
 import { upsertUserSettings } from "@/lib/user-settings";
@@ -701,6 +702,8 @@ export type DuplicateGroup = {
   key: string;
   accountId: string;
   matchedOn: "date-time" | "date-only";
+  // Why these rows were grouped, in one sentence.
+  reason: string;
   transactions: DuplicateTransaction[];
 };
 
@@ -784,15 +787,32 @@ export async function getDuplicateGroups(): Promise<DuplicateGroup[]> {
     if (existing) {
       existing.transactions.push(entry);
     } else {
-      groups.set(key, { key, accountId: tx.account_id, matchedOn, transactions: [entry] });
+      groups.set(key, { key, accountId: tx.account_id, matchedOn, reason: "", transactions: [entry] });
     }
+  }
+
+  // Rows that match on date/amount/recipient but whose descriptions carry
+  // different times, references or account numbers aren't duplicates: split
+  // each group into clusters that don't contradict each other.
+  const clustered: DuplicateGroup[] = [];
+  for (const g of groups.values()) {
+    if (g.transactions.length < 2) continue;
+    const ordered = [...g.transactions].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const clusters = clusterByIdentifiers(ordered);
+    clusters.forEach((cluster, i) => {
+      if (cluster.length < 2) return;
+      clustered.push({
+        ...g,
+        key: clusters.length === 1 ? g.key : `${g.key}#${i}`,
+        transactions: cluster,
+        reason: explainMatch(cluster, g.matchedOn),
+      });
+    });
   }
 
   // A group stays hidden once every row in it has been reviewed; a new
   // matching row (not yet reviewed) brings it back.
-  return Array.from(groups.values()).filter(
-    (g) => g.transactions.length > 1 && g.transactions.some((t) => !t.reviewedAt),
-  );
+  return clustered.filter((g) => g.transactions.some((t) => !t.reviewedAt));
 }
 
 export type DuplicateDecision = { keepIds: string[]; deleteIds: string[] };
