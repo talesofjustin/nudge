@@ -125,6 +125,7 @@ export type Database = {
           type: AccountType;
           default_book_id: string | null;
           column_mapping: SavedColumnMapping | null;
+          contract_number: string | null;
           created_at: string;
         };
         Insert: {
@@ -134,6 +135,7 @@ export type Database = {
           type?: AccountType;
           default_book_id?: string | null;
           column_mapping?: SavedColumnMapping | null;
+          contract_number?: string | null;
           created_at?: string;
         };
         Update: {
@@ -143,6 +145,7 @@ export type Database = {
           type?: AccountType;
           default_book_id?: string | null;
           column_mapping?: SavedColumnMapping | null;
+          contract_number?: string | null;
           created_at?: string;
         };
         Relationships: [];

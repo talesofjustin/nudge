@@ -7,13 +7,18 @@ import { UploadIcon } from "@/components/icons/dashboard-icons";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
 
 export function UploadStep({
-  onFile,
+  onFiles,
   reading,
   error,
+  fileErrors = [],
 }: {
-  onFile: (file: File) => void;
+  // One CSV, or one or more PDF statements; the wizard decides what a mix
+  // of files means.
+  onFiles: (files: File[]) => void;
   reading: boolean;
   error: string | null;
+  // Files that were read but can't be imported, each with why.
+  fileErrors?: { fileName: string; error: string }[];
 }) {
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -21,8 +26,8 @@ export function UploadStep({
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
     setDragOver(false);
-    const file = e.dataTransfer.files[0];
-    if (file) onFile(file);
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length > 0) onFiles(files);
   }
 
   if (reading) {
@@ -52,18 +57,19 @@ export function UploadStep({
         </IconChip>
 
         <p className="text-[15px] font-medium text-foreground">
-          Drag and drop your CSV here, or click to browse
+          Drag and drop your CSV or PDF statements here, or click to browse
         </p>
-        <p className="text-[13px] text-muted">Exported from your bank or card statement</p>
+        <p className="text-[13px] text-muted">A CSV export, or one or more PDF statements (ING Creditcard) — PDFs are read on our server and never sent anywhere else</p>
 
         <input
           ref={inputRef}
           type="file"
-          accept=".csv,text/csv"
+          accept=".csv,text/csv,.pdf,application/pdf"
+          multiple
           className="hidden"
           onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) onFile(file);
+            const files = Array.from(e.target.files ?? []);
+            if (files.length > 0) onFiles(files);
             e.target.value = "";
           }}
         />
@@ -73,6 +79,15 @@ export function UploadStep({
         <p className="mt-4 text-sm text-danger" role="alert">
           {error}
         </p>
+      )}
+      {fileErrors.length > 0 && (
+        <ul className="mt-4 flex flex-col gap-2" role="alert">
+          {fileErrors.map((f) => (
+            <li key={f.fileName} className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger">
+              <span className="font-medium">{f.fileName}</span>: {f.error} Nothing was imported from this file.
+            </li>
+          ))}
+        </ul>
       )}
     </Card>
   );

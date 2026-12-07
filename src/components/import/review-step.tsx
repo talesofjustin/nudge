@@ -5,7 +5,8 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
 import { runImportChecks, previewImportRows, type RowPreview } from "@/app/(app)/import/actions";
-import { summarizeDateRange } from "@/lib/import-parsing";
+import { summarizeDateRange, formatIsoDateDmy } from "@/lib/import-parsing";
+import type { PdfFileOutcome } from "@/lib/pdf-import";
 import { tallyRows, type ImportRow, type ImportSubmitRow, type RejectedRow } from "@/lib/import-matching";
 import { resolveTransferFlag, setRecipientBookRule, setRecipientCategoryRule } from "@/app/(app)/transactions/actions";
 import { identityKey } from "@/lib/counterparty-identity";
@@ -74,6 +75,8 @@ export function ReviewStep({
   onBack,
   onConfirm,
   submitError = null,
+  pdfFiles = null,
+  note = null,
 }: {
   rows: ImportRow[];
   rejected: RejectedRow[];
@@ -87,6 +90,10 @@ export function ReviewStep({
   onBack: () => void;
   onConfirm: (rows: ImportSubmitRow[], bookOverrides: Record<string, string>) => void;
   submitError?: string | null;
+  // PDF statements: per-file outcomes (counts, totals check, errors) shown
+  // above the combined totals.
+  pdfFiles?: PdfFileOutcome[] | null;
+  note?: string | null;
 }) {
   const [status, setStatus] = useState<"checking" | "ready" | "failed">("checking");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -244,7 +251,25 @@ export function ReviewStep({
         </p>
       </div>
 
-      <MappingSummary mapping={mapping} onEdit={onEditMapping} />
+      {!pdfFiles && <MappingSummary mapping={mapping} onEdit={onEditMapping} />}
+
+      {note && (
+        <p className="rounded-xl bg-canvas px-3 py-2 text-[12.5px] text-muted" role="status">
+          {note}
+        </p>
+      )}
+
+      {pdfFiles && (
+        <PdfFileSummaries files={pdfFiles} rowStates={rowStates} rejected={rejected} />
+      )}
+
+      {pdfFiles && rows.some((r) => r.counterpartyIban) && (
+        <p className="rounded-xl bg-canvas px-3 py-2 text-[12.5px] text-muted">
+          {rows.filter((r) => r.counterpartyIban).length} payment
+          {rows.filter((r) => r.counterpartyIban).length === 1 ? "" : "s"} from your linked current account (AFLOSSING)
+          will be marked as transfers: no category, and kept out of income and expense totals.
+        </p>
+      )}
 
       {dateRange && (
         <div className="flex flex-col gap-2">
@@ -452,7 +477,10 @@ export function ReviewStep({
                       <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-foreground">
                         {r.amount || "—"}
                       </td>
-                      <td className="px-2 py-1.5 text-danger">{r.reason}</td>
+                      <td className="px-2 py-1.5 text-danger">
+                        {r.reason}
+                        {r.source && <span className="block text-[11px] text-muted-2">{r.source}</span>}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -546,6 +574,9 @@ export function ReviewStep({
                 hasPreciseTime: r.hasPreciseTime,
                 recurringReference: r.recurringReference,
                 bankReference: r.bankReference,
+                rawDescription: r.rawDescription,
+                referenceIsIdentity: r.referenceIsIdentity,
+                source: r.source,
                 selected: r.selected,
                 overrideDuplicate: r.selected && r.isDuplicate,
               })),
@@ -613,6 +644,58 @@ function BookAssignmentRow({
       >
         Set
       </Button>
+    </div>
+  );
+}
+
+// Counts per PDF file, with the statement-totals check. The combined total
+// stays in the main count line below.
+function PdfFileSummaries({
+  files,
+  rowStates,
+  rejected,
+}: {
+  files: PdfFileOutcome[];
+  rowStates: RowState[];
+  rejected: RejectedRow[];
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      {files.map((file) => {
+        if (!file.ok) {
+          return (
+            <div key={file.fileName} className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px]" role="alert">
+              <p className="font-medium text-danger">{file.fileName}</p>
+              <p className="text-danger">{file.error} Nothing is imported from this file.</p>
+            </div>
+          );
+        }
+        const mine = rowStates.filter((r) => r.source === file.fileName);
+        const dup = mine.filter((r) => r.isDuplicate).length;
+        const rej = rejected.filter((r) => r.source === file.fileName).length;
+        const s = file.statement;
+        const blocked = s.blockedReason !== null;
+        return (
+          <div
+            key={file.fileName}
+            className={`rounded-xl border px-4 py-3 text-[13px] ${blocked ? "border-danger bg-surface" : "border-border bg-canvas"}`}
+            role={blocked ? "alert" : undefined}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+              <span className="font-medium text-foreground">{file.fileName}</span>
+              <span className="text-[12px] text-muted">
+                {s.layoutName} · {formatIsoDateDmy(s.periodStart)} to {formatIsoDateDmy(s.periodEnd)}
+              </span>
+            </div>
+            <p className="mt-1 text-muted">
+              {mine.length + rej} in file = {mine.length - dup} new + {dup} already imported + {rej} rejected
+            </p>
+            {s.totals.status === "match" && <p className="mt-1 text-[12px] font-medium text-mint">Totals match</p>}
+            {s.totals.status === "absent" && <p className="mt-1 text-[12px] text-muted-2">This statement prints no totals to check.</p>}
+            {blocked && <p className="mt-1 font-medium text-danger">{s.blockedReason}</p>}
+          </div>
+        );
+      })}
     </div>
   );
 }

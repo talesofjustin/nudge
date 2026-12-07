@@ -28,14 +28,18 @@ export function AddAccountDialog({
   open,
   onClose,
   onCreated,
+  defaultType = "bank",
 }: {
   open: boolean;
   onClose: () => void;
   onCreated?: (accountId: string) => void;
+  // Pre-selected account type (e.g. "credit_card" when a card statement
+  // brought us here).
+  defaultType?: AccountType;
 }) {
   const router = useRouter();
   const [name, setName] = useState("");
-  const [type, setType] = useState<AccountType>("bank");
+  const [type, setType] = useState<AccountType>(defaultType);
   const [answer, setAnswer] = useState<string | null>(null);
   const [otherText, setOtherText] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -43,7 +47,7 @@ export function AddAccountDialog({
 
   function reset() {
     setName("");
-    setType("bank");
+    setType(defaultType);
     setAnswer(null);
     setOtherText("");
     setError(null);

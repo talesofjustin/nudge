@@ -15,6 +15,7 @@ export function DoneStep({
   alreadyImportedCount,
   deselectedCount,
   rejectedCount,
+  files,
   statementStartDate,
   statementEndDate,
   onImportAnother,
@@ -24,6 +25,8 @@ export function DoneStep({
   alreadyImportedCount: number;
   deselectedCount: number;
   rejectedCount: number;
+  // Present for multi-file (PDF) imports: one line per file.
+  files?: { fileName: string; count: number; alreadyImportedCount: number; rejectedCount: number }[];
   statementStartDate: string | null;
   statementEndDate: string | null;
   onImportAnother: () => void;
@@ -73,6 +76,17 @@ export function DoneStep({
           </p>
         )}
         {statementPeriod && <p>Statement period: {statementPeriod}</p>}
+        {files && files.length > 1 && (
+          <ul className="mt-2 flex flex-col gap-0.5 text-[12.5px]">
+            {files.map((f) => (
+              <li key={f.fileName}>
+                <span className="font-medium text-foreground">{f.fileName}</span>: {f.count} imported
+                {f.alreadyImportedCount > 0 ? `, ${f.alreadyImportedCount} already imported` : ""}
+                {f.rejectedCount > 0 ? `, ${f.rejectedCount} rejected` : ""}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <div className="mt-3 flex gap-3">

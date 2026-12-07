@@ -4,7 +4,7 @@ import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import type { AccountType, SavedColumnMapping } from "@/lib/supabase/database.types";
 import { IMPORT_CHECKS, type ImportFlag } from "@/lib/import-checks";
-import { identityKey } from "@/lib/counterparty-identity";
+import { identityKey, normalizeIban } from "@/lib/counterparty-identity";
 import {
   markDuplicates,
   type ExistingEntry,
@@ -19,6 +19,9 @@ export type ImportAccountOption = {
   name: string;
   type: AccountType;
   columnMapping: SavedColumnMapping | null;
+  // Digits-only statement contract number (PDF imports); null until a
+  // statement for this account has been confirmed once.
+  contractNumber: string | null;
 };
 
 // Account selection is the first step now — a plain list, no inline
@@ -30,17 +33,89 @@ export async function getImportAccounts(): Promise<ImportAccountOption[]> {
   } = await supabase.auth.getUser();
   if (!user) return [];
 
+  const withContract = await supabase
+    .from("accounts")
+    .select("id, name, type, column_mapping, contract_number")
+    .order("created_at", { ascending: true });
+  if (!withContract.error) {
+    return (withContract.data ?? []).map((a) => ({
+      id: a.id,
+      name: a.name,
+      type: a.type,
+      columnMapping: a.column_mapping,
+      contractNumber: a.contract_number,
+    }));
+  }
+
+  // contract_number comes from a newer migration; until it's applied the
+  // account list must still load (PDF contract matching just can't remember).
+  console.warn("[import] contract_number column unavailable:", withContract.error.message);
   const { data } = await supabase
     .from("accounts")
     .select("id, name, type, column_mapping")
     .order("created_at", { ascending: true });
-
   return (data ?? []).map((a) => ({
     id: a.id,
     name: a.name,
     type: a.type,
     columnMapping: a.column_mapping,
+    contractNumber: null,
   }));
+}
+
+// Remembers which account a statement contract belongs to, so the next PDF
+// for that card matches without asking.
+export async function saveAccountContractNumber(
+  accountId: string,
+  contractNumber: string,
+): Promise<{ success: true } | { success: false; error: string }> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "You must be logged in." };
+
+  const digits = contractNumber.replace(/\D/g, "");
+  if (!digits) return { success: false, error: "That contract number is empty." };
+
+  const { error } = await supabase
+    .from("accounts")
+    .update({ contract_number: digits })
+    .eq("id", accountId)
+    .eq("user_id", user.id);
+  if (error) {
+    console.error("[import] could not save contract number:", error);
+    return { success: false, error: error.message };
+  }
+  return { success: true };
+}
+
+// The monthly card payment comes from the user's own current account, so
+// that account's IBAN is marked as an own-account counterparty: transactions
+// with it are then treated as transfers (no category, outside income and
+// expense totals) by the existing known-recipients logic. An earlier
+// decision by the user about that IBAN (either way) is never overwritten.
+export async function markOwnAccountTransfer(
+  iban: string,
+  label: string,
+): Promise<{ success: true } | { success: false; error: string }> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "You must be logged in." };
+
+  const { error } = await supabase
+    .from("known_recipients")
+    .upsert(
+      { user_id: user.id, recipient: label, counterparty_iban: normalizeIban(iban), is_own_account: true },
+      { onConflict: "user_id,identity_key", ignoreDuplicates: true },
+    );
+  if (error) {
+    console.error("[import] could not mark own account:", error);
+    return { success: false, error: error.message };
+  }
+  return { success: true };
 }
 
 export async function saveColumnMapping(
@@ -338,7 +413,7 @@ async function runImport(
       recipient: row.recipient,
       counterparty_iban: row.counterpartyIban,
       description: row.description,
-      raw_description: row.description,
+      raw_description: row.rawDescription ?? row.description,
       occurred_at: row.date,
       has_precise_time: row.hasPreciseTime,
       recurring_reference: row.recurringReference,

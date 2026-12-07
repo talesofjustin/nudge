@@ -12,6 +12,15 @@ export type ImportRow = {
   // Not unique on its own (a fee row can share its parent's reference), so
   // it only ever refines the date/amount/counterparty match below.
   bankReference: string | null;
+  // The text stored as raw_description when it differs from `description`
+  // (statement PDFs keep booking date, foreign amount and rate there).
+  rawDescription?: string | null;
+  // True when `bankReference` is a composite identity (statement PDFs have
+  // no bank id): rows then match ONLY on an exactly equal reference, never
+  // on the looser date/amount/counterparty fallback.
+  referenceIsIdentity?: boolean;
+  // Which uploaded file the row came from (multi-file imports).
+  source?: string;
 };
 
 // What the review step hands the server: every parsed, valid row of the
@@ -31,6 +40,7 @@ export type RejectedRow = {
   date: string;
   amount: string;
   recipient: string;
+  source?: string;
 };
 
 export type ExistingEntry = {
@@ -92,7 +102,7 @@ export function markDuplicates(rows: ImportRow[], existing: ExistingEntry[]): bo
   });
 
   rows.forEach((row, i) => {
-    if (isDuplicate[i]) return;
+    if (isDuplicate[i] || row.referenceIsIdentity) return;
     const list = pool.get(key(row));
     if (list && list.length > 0) {
       list.shift();

@@ -10,14 +10,18 @@ import { UploadStep } from "@/components/import/upload-step";
 import { MappingStep } from "@/components/import/mapping-step";
 import { ReviewStep } from "@/components/import/review-step";
 import { DoneStep } from "@/components/import/done-step";
+import { PdfAccountStep } from "@/components/import/pdf-account-step";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
 import type { BookInfo } from "@/components/transactions/book-picker";
 import { guessColumnMapping, mapRows, splitMappedRows, type ColumnMapping, type ParsedRow } from "@/lib/csv";
 import {
   importTransactions,
+  markOwnAccountTransfer,
+  saveAccountContractNumber,
   saveColumnMapping,
   type ImportAccountOption,
 } from "@/app/(app)/import/actions";
+import { findAccountByContract, type PdfFileOutcome } from "@/lib/pdf-import";
 import type { ImportRow, ImportSubmitRow, RejectedRow } from "@/lib/import-matching";
 import { upsertUserSettings, type UserSettings } from "@/lib/user-settings";
 import { resolveParseSettings, savedFormatFields, type ParseSettings } from "@/lib/import-parsing";
@@ -77,7 +81,17 @@ export function ImportWizard({
     rejectedCount: number;
     statementStartDate: string | null;
     statementEndDate: string | null;
+    // Per-file results of a multi-PDF import (one import record each).
+    files?: { fileName: string; count: number; alreadyImportedCount: number; rejectedCount: number }[];
   } | null>(null);
+
+  // PDF statements: the per-file outcomes of the last upload (null = CSV
+  // flow), the contract awaiting an account choice, and a short note shown
+  // on the review step.
+  const [pdfOutcomes, setPdfOutcomes] = useState<PdfFileOutcome[] | null>(null);
+  const [pdfFileErrors, setPdfFileErrors] = useState<{ fileName: string; error: string }[]>([]);
+  const [pdfPrompt, setPdfPrompt] = useState<{ contractNumber: string; layoutName: string } | null>(null);
+  const [reviewNote, setReviewNote] = useState<string | null>(null);
 
   const [timezone] = useState(
     () => settings.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
@@ -88,6 +102,103 @@ export function ImportWizard({
     void upsertUserSettings({ timezone });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // One CSV, or any number of PDF statements. A mix (or several CSVs) is
+  // refused with a message rather than guessing what was meant.
+  function handleFiles(files: File[]) {
+    setParseError(null);
+    setPdfFileErrors([]);
+    const pdfs = files.filter((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name));
+    const others = files.filter((f) => !pdfs.includes(f));
+
+    if (pdfs.length > 0 && others.length > 0) {
+      setParseError("Choose either one CSV file or one or more PDF statements — not both at once.");
+      return;
+    }
+    if (pdfs.length === 0) {
+      if (others.length > 1) {
+        setParseError("Choose one CSV file at a time (several PDF statements can be imported together).");
+        return;
+      }
+      setPdfOutcomes(null);
+      handleFile(others[0]);
+      return;
+    }
+    void handlePdfs(pdfs);
+  }
+
+  async function parsePdf(file: File): Promise<PdfFileOutcome> {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const res = await fetch("/import/pdf", { method: "POST", body: form });
+      if (!res.ok) {
+        return {
+          ok: false,
+          fileName: file.name,
+          kind: "invalid",
+          error: res.status === 401 ? "You're logged out — log in again." : `The server couldn't read this PDF (status ${res.status}).`,
+        };
+      }
+      return (await res.json()) as PdfFileOutcome;
+    } catch {
+      return { ok: false, fileName: file.name, kind: "invalid", error: "The PDF couldn't be sent to the server for reading." };
+    }
+  }
+
+  async function handlePdfs(files: File[]) {
+    setReading(true);
+    const outcomes = await Promise.all(files.map(parsePdf));
+    setReading(false);
+
+    setPdfFileErrors(outcomes.filter((o) => !o.ok).map((o) => ({ fileName: o.fileName, error: (o as { error: string }).error })));
+    const good = outcomes.filter((o): o is Extract<PdfFileOutcome, { ok: true }> => o.ok);
+    if (good.length === 0) return;
+
+    const contracts = Array.from(new Set(good.map((o) => o.statement.contractNumber)));
+    if (contracts.length > 1) {
+      setParseError(`These statements belong to ${contracts.length} different contracts. Import the statements of one card at a time.`);
+      return;
+    }
+
+    setPdfOutcomes(outcomes);
+    const match = findAccountByContract(accounts, contracts[0]);
+    if (match) {
+      setAccountId(match.id);
+      startPdfReview(outcomes, `Matched to ${match.name} by its contract number.`);
+    } else {
+      setPdfPrompt({ contractNumber: contracts[0], layoutName: good[0].statement.layoutName });
+    }
+  }
+
+  function startPdfReview(outcomes: PdfFileOutcome[], note: string | null) {
+    const good = outcomes.filter((o): o is Extract<PdfFileOutcome, { ok: true }> => o.ok);
+    const rows = good.flatMap((o) => o.statement.rows.map((r) => ({ ...r, source: o.fileName })));
+    const rejected = good.flatMap((o) => o.statement.rejected.map((r) => ({ ...r, source: o.fileName })));
+    setPendingRows(rows);
+    setPendingRejected(rejected);
+    setParsedTotal(rows.length + rejected.length);
+    setUsedMapping(null);
+    setUsedSavedMapping(true);
+    setFileName(null);
+    setReviewNote(note);
+    setPdfPrompt(null);
+    setStep("review");
+  }
+
+  async function handlePdfAccountChosen(chosenId: string) {
+    if (!pdfOutcomes || !pdfPrompt) return;
+    setAccountId(chosenId);
+    const saved = await saveAccountContractNumber(chosenId, pdfPrompt.contractNumber);
+    const name = accounts.find((a) => a.id === chosenId)?.name;
+    startPdfReview(
+      pdfOutcomes,
+      saved.success
+        ? `Contract number saved${name ? ` on ${name}` : ""}: your next statement for this card will match automatically.`
+        : `The contract number couldn't be saved on the account (${saved.error}), so you'll be asked again next time.`,
+    );
+    router.refresh();
+  }
 
   function handleFile(file: File) {
     setReading(true);
@@ -198,7 +309,93 @@ export function ImportWizard({
     setStep("upload");
   }
 
+  // One import record per PDF file, written one after another; a failure
+  // stops at that file (earlier files stay imported) and a retry skips
+  // everything already written.
+  async function handlePdfFinalConfirm(submitRows: ImportSubmitRow[], bookOverrides: Record<string, string>) {
+    if (!accountId || !pdfOutcomes) return;
+    setSubmitting(true);
+    setSubmitError(null);
+
+    const files = pdfOutcomes.filter((o): o is Extract<PdfFileOutcome, { ok: true }> => o.ok);
+    const linkedIbans = new Set(files.map((o) => o.statement.linkedIban));
+    const usesLinkedAccount = submitRows.some((r) => r.selected && r.counterpartyIban && linkedIbans.has(r.counterpartyIban));
+
+    try {
+      if (usesLinkedAccount) {
+        for (const iban of linkedIbans) {
+          const marked = await markOwnAccountTransfer(iban, "ING current account (linked to your credit card)");
+          if (!marked.success) {
+            setSubmitting(false);
+            setSubmitError(`Couldn't mark your linked current account as a transfer account: ${marked.error}. Nothing was imported.`);
+            return;
+          }
+        }
+      }
+
+      const summary: NonNullable<typeof result>["files"] = [];
+      let accountName = "";
+      let start: string | null = null;
+      let end: string | null = null;
+      const total = { count: 0, already: 0, deselected: 0, rejected: 0 };
+
+      for (const file of files) {
+        const fileRows = submitRows.filter((r) => r.source === file.fileName);
+        // A file with nothing importable (blocked, or all rows rejected)
+        // gets no import record.
+        if (fileRows.length === 0) continue;
+
+        const res = await importTransactions(accountId, fileRows, file.fileName, file.statement.rejected.length, bookOverrides);
+        if (!res.success) {
+          setSubmitting(false);
+          setSubmitError(
+            `${file.fileName}: ${res.error}${summary.length > 0 ? ` (${summary.length} earlier file${summary.length === 1 ? " was" : "s were"} already imported.)` : ""}`,
+          );
+          return;
+        }
+        summary.push({ fileName: file.fileName, count: res.count, alreadyImportedCount: res.alreadyImportedCount, rejectedCount: res.rejectedCount });
+        accountName = res.accountName;
+        total.count += res.count;
+        total.already += res.alreadyImportedCount;
+        total.deselected += res.deselectedCount;
+        total.rejected += res.rejectedCount;
+        if (res.statementStartDate && (!start || res.statementStartDate < start)) start = res.statementStartDate;
+        if (res.statementEndDate && (!end || res.statementEndDate > end)) end = res.statementEndDate;
+      }
+
+      // Files with nothing to write still count their rejected rows.
+      for (const file of files) {
+        if (!summary.some((f) => f.fileName === file.fileName)) {
+          summary.push({ fileName: file.fileName, count: 0, alreadyImportedCount: 0, rejectedCount: file.statement.rejected.length });
+          total.rejected += file.statement.rejected.length;
+        }
+      }
+
+      setSubmitting(false);
+      setResult({
+        count: total.count,
+        accountName: accountName || (accounts.find((a) => a.id === accountId)?.name ?? ""),
+        skippedCount: total.already + total.deselected + total.rejected,
+        alreadyImportedCount: total.already,
+        deselectedCount: total.deselected,
+        rejectedCount: total.rejected,
+        statementStartDate: start,
+        statementEndDate: end,
+        files: summary,
+      });
+      setStep("done");
+      router.refresh();
+    } catch (err) {
+      console.error("[import] pdf import rejected:", err);
+      setSubmitting(false);
+      setSubmitError(
+        "The import request didn't complete (it may have timed out). Some rows may have been written — retrying is safe, rows already imported are skipped.",
+      );
+    }
+  }
+
   async function handleFinalConfirm(submitRows: ImportSubmitRow[], bookOverrides: Record<string, string>) {
+    if (pdfOutcomes) return handlePdfFinalConfirm(submitRows, bookOverrides);
     if (!accountId) return;
     setSubmitting(true);
     setSubmitError(null);
@@ -249,6 +446,10 @@ export function ImportWizard({
     setParsedTotal(0);
     setMappingNotice(null);
     setSubmitError(null);
+    setPdfOutcomes(null);
+    setPdfFileErrors([]);
+    setPdfPrompt(null);
+    setReviewNote(null);
     setResult(null);
     setStep("account");
   }
@@ -275,8 +476,22 @@ export function ImportWizard({
             />
           )}
 
-          {step === "upload" && !showMappingUi && (
-            <UploadStep onFile={handleFile} reading={reading} error={parseError} />
+          {step === "upload" && !showMappingUi && !pdfPrompt && (
+            <UploadStep onFiles={handleFiles} reading={reading} error={parseError} fileErrors={pdfFileErrors} />
+          )}
+
+          {step === "upload" && pdfPrompt && (
+            <PdfAccountStep
+              contractNumber={pdfPrompt.contractNumber}
+              layoutName={pdfPrompt.layoutName}
+              accounts={accounts}
+              initialId={accountId}
+              onChoose={handlePdfAccountChosen}
+              onBack={() => {
+                setPdfPrompt(null);
+                setPdfOutcomes(null);
+              }}
+            />
           )}
 
           {step === "upload" && showMappingUi && (
@@ -311,6 +526,8 @@ export function ImportWizard({
               }}
               onConfirm={handleFinalConfirm}
               submitError={submitError}
+              pdfFiles={pdfOutcomes}
+              note={reviewNote}
             />
           )}
 
@@ -321,6 +538,7 @@ export function ImportWizard({
               alreadyImportedCount={result.alreadyImportedCount}
               deselectedCount={result.deselectedCount}
               rejectedCount={result.rejectedCount}
+              files={result.files}
               statementStartDate={result.statementStartDate}
               statementEndDate={result.statementEndDate}
               onImportAnother={handleImportAnother}
