@@ -692,6 +692,9 @@ export type DuplicateTransaction = {
   amount: number;
   description: string | null;
   rawDescription: string | null;
+  // Set once the user has decided about this row's group; see
+  // confirmDuplicateReview.
+  reviewedAt: string | null;
 };
 
 export type DuplicateGroup = {
@@ -721,22 +724,33 @@ export async function getDuplicateGroups(): Promise<DuplicateGroup[]> {
     description: string | null;
     raw_description: string | null;
     created_at: string;
+    duplicate_reviewed_at?: string | null;
   }[] = [];
   const PAGE = 1000;
+  const BASE_COLUMNS =
+    "id, account_id, occurred_at, has_precise_time, amount, recipient, counterparty_iban, description, raw_description, created_at";
+  // duplicate_reviewed_at comes from a newer migration; until it's applied
+  // the panel still works, it just can't remember reviewed groups.
+  let withReviewed = true;
   for (let from = 0; ; from += PAGE) {
     const { data: page, error } = await supabase
       .from("transactions")
-      .select(
-        "id, account_id, occurred_at, has_precise_time, amount, recipient, counterparty_iban, description, raw_description, created_at",
-      )
+      .select(withReviewed ? `${BASE_COLUMNS}, duplicate_reviewed_at` : BASE_COLUMNS)
       .eq("user_id", user.id)
       .order("id", { ascending: true })
       .range(from, from + PAGE - 1);
     if (error) {
+      if (withReviewed && (error.code === "42703" || error.code === "PGRST204")) {
+        console.warn("[duplicates] duplicate_reviewed_at column missing — reviewed groups can't be remembered");
+        withReviewed = false;
+        data.length = 0;
+        from = -PAGE;
+        continue;
+      }
       console.error("[duplicates] could not read transactions:", error);
       return [];
     }
-    data.push(...page);
+    data.push(...(page as unknown as typeof data));
     if (page.length < PAGE) break;
   }
 
@@ -763,6 +777,7 @@ export async function getDuplicateGroups(): Promise<DuplicateGroup[]> {
       amount: tx.amount,
       description: tx.description,
       rawDescription: tx.raw_description,
+      reviewedAt: tx.duplicate_reviewed_at ?? null,
     };
 
     const existing = groups.get(key);
@@ -773,7 +788,70 @@ export async function getDuplicateGroups(): Promise<DuplicateGroup[]> {
     }
   }
 
-  return Array.from(groups.values()).filter((g) => g.transactions.length > 1);
+  // A group stays hidden once every row in it has been reviewed; a new
+  // matching row (not yet reviewed) brings it back.
+  return Array.from(groups.values()).filter(
+    (g) => g.transactions.length > 1 && g.transactions.some((t) => !t.reviewedAt),
+  );
+}
+
+export type DuplicateDecision = { keepIds: string[]; deleteIds: string[] };
+
+// Applies the review panel's decisions in one go. Every group must keep at
+// least one row; rows to delete are removed, and the rows kept are stamped
+// as reviewed so the group isn't offered again.
+export async function confirmDuplicateReview(
+  decisions: DuplicateDecision[],
+): Promise<{ success: true; deleted: number; reviewed: number } | { success: false; error: string }> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "You must be logged in." };
+
+  if (decisions.some((d) => d.keepIds.length === 0)) {
+    return { success: false, error: "Every group must keep at least one transaction." };
+  }
+
+  const deleteIds = decisions.flatMap((d) => d.deleteIds);
+  const keepIds = decisions.flatMap((d) => d.keepIds);
+
+  // Mark first: if the delete then fails, nothing was lost and the kept rows
+  // are merely marked as reviewed.
+  let reviewedSaved = true;
+  if (keepIds.length > 0) {
+    const { error } = await supabase
+      .from("transactions")
+      .update({ duplicate_reviewed_at: new Date().toISOString() })
+      .in("id", keepIds)
+      .eq("user_id", user.id);
+    if (error) {
+      const columnMissing = error.code === "42703" || error.code === "PGRST204";
+      // Before the migration is applied, deleting copies must still work;
+      // only a pure "keep all" has nothing else to do and has to fail.
+      if (!columnMissing || deleteIds.length === 0) {
+        console.error("[duplicates] could not mark as reviewed:", error);
+        return {
+          success: false,
+          error: columnMissing
+            ? "Reviewed groups can't be saved yet: the database migration 20261207140000_add_duplicate_reviewed_at.sql hasn't been applied."
+            : `Could not save the review: ${error.message}`,
+        };
+      }
+      console.warn("[duplicates] duplicate_reviewed_at column missing — deleting only");
+      reviewedSaved = false;
+    }
+  }
+
+  if (deleteIds.length > 0) {
+    const { error } = await supabase.from("transactions").delete().in("id", deleteIds).eq("user_id", user.id);
+    if (error) {
+      console.error("[duplicates] could not delete:", error);
+      return { success: false, error: `Could not delete: ${error.message}` };
+    }
+  }
+
+  return { success: true, deleted: deleteIds.length, reviewed: reviewedSaved ? keepIds.length : 0 };
 }
 
 export { normalizeRecipient };

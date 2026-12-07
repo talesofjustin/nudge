@@ -171,6 +171,7 @@ export type Database = {
           recurring_reference: string | null;
           import_id: string | null;
           bank_reference: string | null;
+          duplicate_reviewed_at: string | null;
           created_at: string;
         };
         Insert: {
@@ -193,6 +194,7 @@ export type Database = {
           recurring_reference?: string | null;
           import_id?: string | null;
           bank_reference?: string | null;
+          duplicate_reviewed_at?: string | null;
           created_at?: string;
         };
         Update: {
@@ -215,6 +217,7 @@ export type Database = {
           recurring_reference?: string | null;
           import_id?: string | null;
           bank_reference?: string | null;
+          duplicate_reviewed_at?: string | null;
           created_at?: string;
         };
         Relationships: [];

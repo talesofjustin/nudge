@@ -22,6 +22,8 @@ import {
   resolveTransferFlag,
   unflagKnownRecipient,
   getDuplicateGroups,
+  confirmDuplicateReview,
+  type DuplicateDecision,
   type TransactionRowData,
   type DuplicateGroup,
 } from "@/app/(app)/transactions/actions";
@@ -106,7 +108,9 @@ export function TransactionsView({
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[] | null>(null);
   const [duplicateBannerDismissed, setDuplicateBannerDismissed] = useState(false);
   const [reviewingDuplicates, setReviewingDuplicates] = useState(false);
-  const [deletingDuplicates, setDeletingDuplicates] = useState(false);
+  const [savingDuplicates, setSavingDuplicates] = useState(false);
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
+  const [duplicateToast, setDuplicateToast] = useState<string | null>(null);
   const isFirstRender = useRef(true);
   const selectAllRef = useRef<HTMLInputElement>(null);
 
@@ -473,19 +477,25 @@ export function TransactionsView({
     }
   }
 
-  async function handleConfirmDeleteDuplicates(ids: string[]) {
-    setDeletingDuplicates(true);
-    const res = await deleteTransactions(ids);
-    setDeletingDuplicates(false);
-    if (res.success) {
-      setRows((prev) => prev.filter((r) => !ids.includes(r.id)));
-      setDuplicateGroups((prev) =>
-        (prev ?? [])
-          .map((g) => ({ ...g, transactions: g.transactions.filter((t) => !ids.includes(t.id)) }))
-          .filter((g) => g.transactions.length > 1),
-      );
-      setReviewingDuplicates(false);
+  async function handleConfirmDuplicateReview(decisions: DuplicateDecision[]) {
+    setSavingDuplicates(true);
+    setDuplicateError(null);
+    const res = await confirmDuplicateReview(decisions);
+    setSavingDuplicates(false);
+    if (!res.success) {
+      setDuplicateError(res.error);
+      return;
     }
+
+    const deletedIds = new Set(decisions.flatMap((d) => d.deleteIds));
+    setRows((prev) => prev.filter((r) => !deletedIds.has(r.id)));
+    // Every confirmed group is settled: deleted rows are gone and the kept
+    // rows are reviewed, so none of them is offered (or counted) again.
+    setDuplicateGroups([]);
+    setReviewingDuplicates(false);
+
+    setDuplicateToast(res.deleted === 0 ? "Marked as not duplicates" : `Deleted ${res.deleted}, kept the rest`);
+    setTimeout(() => setDuplicateToast(null), 4000);
   }
 
   const columns = getColumns(showBookFeature);
@@ -544,7 +554,7 @@ export function TransactionsView({
         unreviewedCount={unreviewedCount}
         showOnlyUnreviewed={showOnlyUnreviewed}
         onToggleUnreviewed={() => setShowOnlyUnreviewed((v) => !v)}
-        duplicateCount={duplicateGroups?.reduce((sum, g) => sum + g.transactions.length, 0) ?? 0}
+        duplicateCount={duplicateGroups?.reduce((sum, g) => sum + g.transactions.filter((t) => !t.reviewedAt).length, 0) ?? 0}
         duplicateBannerDismissed={duplicateBannerDismissed}
         onReviewDuplicates={() => setReviewingDuplicates(true)}
         onDismissDuplicateBanner={() => setDuplicateBannerDismissed(true)}
@@ -561,9 +571,13 @@ export function TransactionsView({
       {reviewingDuplicates && duplicateGroups ? (
         <DuplicateReview
           groups={duplicateGroups}
-          deleting={deletingDuplicates}
-          onClose={() => setReviewingDuplicates(false)}
-          onConfirmDelete={handleConfirmDeleteDuplicates}
+          saving={savingDuplicates}
+          error={duplicateError}
+          onClose={() => {
+            setReviewingDuplicates(false);
+            setDuplicateError(null);
+          }}
+          onConfirm={handleConfirmDuplicateReview}
         />
       ) : (
         <>
@@ -657,6 +671,12 @@ export function TransactionsView({
         </>
       )}
       </div>
+
+      {duplicateToast && (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2" style={{ animation: "fade-in-up 0.25s ease-out" }} role="status">
+          <div className="shadow-soft rounded-full bg-ink-solid px-4 py-2.5 text-[13px] text-white">{duplicateToast}</div>
+        </div>
+      )}
 
       {reviewToast && (
         <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2" style={{ animation: "fade-in-up 0.25s ease-out" }}>
