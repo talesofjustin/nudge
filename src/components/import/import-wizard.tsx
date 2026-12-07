@@ -20,7 +20,9 @@ import {
 } from "@/app/(app)/import/actions";
 import type { ImportRow, ImportSubmitRow, RejectedRow } from "@/lib/import-matching";
 import { upsertUserSettings, type UserSettings } from "@/lib/user-settings";
-import type { DecimalSeparator } from "@/lib/supabase/database.types";
+import { resolveParseSettings, savedFormatFields, type ParseSettings } from "@/lib/import-parsing";
+
+const EMPTY_SETTINGS: ParseSettings = { dateFormat: null, amountFormat: null, expenseValue: null, invertSign: false };
 
 const EMPTY_MAPPING: ColumnMapping = {
   date: null,
@@ -57,6 +59,7 @@ export function ImportWizard({
   const [usedSavedMapping, setUsedSavedMapping] = useState(false);
 
   const [parsedTotal, setParsedTotal] = useState(0);
+  const [parseSettings, setParseSettings] = useState<ParseSettings>(EMPTY_SETTINGS);
   const [mappingNotice, setMappingNotice] = useState<string | null>(null);
 
   const [pendingRows, setPendingRows] = useState<ImportRow[]>([]);
@@ -117,35 +120,51 @@ export function ImportWizard({
               .filter((c): c is string => !!c && !fields.includes(c))
           : [];
 
-        if (saved && missingColumns.length === 0) {
-          const savedMapping: ColumnMapping = {
-            date: saved.date,
-            amount: saved.amount,
-            recipient: saved.recipient,
-            description: saved.description,
-            sign: saved.sign,
-            counterpartyIban: saved.counterpartyIban,
-            // Mappings saved before references existed have no key at all.
-            reference: saved.reference === undefined ? guessed.reference : saved.reference,
-          };
-          const mapped = mapRows(results.data, savedMapping, {
-            decimalSeparator: saved.decimalSeparator,
-            timezone,
-            expenseValue: saved.expenseValue,
-          });
-          const split = splitMappedRows(mapped, savedMapping);
+        const columns: ColumnMapping =
+          saved && missingColumns.length === 0
+            ? {
+                date: saved.date,
+                amount: saved.amount,
+                recipient: saved.recipient,
+                description: saved.description,
+                sign: saved.sign,
+                counterpartyIban: saved.counterpartyIban,
+                // Mappings saved before references existed have no key at all.
+                reference: saved.reference === undefined ? guessed.reference : saved.reference,
+              }
+            : guessed;
+
+        // Formats are decided for THIS file from its whole date/amount/sign
+        // columns; a saved format is kept only if it fits every value.
+        const resolution = resolveParseSettings({
+          dateValues: columns.date ? results.data.map((r) => r[columns.date!]) : [],
+          amountValues: columns.amount ? results.data.map((r) => r[columns.amount!]) : [],
+          signValues: columns.sign ? results.data.map((r) => r[columns.sign!]) : null,
+          saved: saved && missingColumns.length === 0 ? saved : null,
+        });
+        setParseSettings(resolution.settings);
+
+        if (saved && missingColumns.length === 0 && resolution.problems.length === 0) {
+          const mapped = mapRows(results.data, columns, resolution.settings);
+          const split = splitMappedRows(mapped, columns);
           setPendingRows(split.rows);
           setPendingRejected(split.rejected);
           setUsedSavedMapping(true);
-          setUsedMapping(savedMapping);
+          setUsedMapping(columns);
           setStep("review");
+          // Remember formats a pre-detection mapping didn't have yet.
+          if (saved.dateFormat === undefined || saved.thousandsSeparator === undefined) {
+            void saveColumnMapping(accountId!, { ...columns, ...savedFormatFields(resolution.settings) });
+          }
         } else {
-          if (saved) {
+          if (saved && missingColumns.length > 0) {
             setMappingNotice(
               `This account's saved column mapping doesn't match this file (missing: ${missingColumns.join(", ")}). Check the mapping below.`,
             );
+          } else if (resolution.problems.length > 0) {
+            setMappingNotice(`${resolution.problems.join(" ")} Check the formats below.`);
           }
-          setMapping(guessed);
+          setMapping(columns);
           setShowMappingUi(true);
         }
       },
@@ -159,11 +178,11 @@ export function ImportWizard({
   async function handleMappingConfirm(
     validRows: ImportRow[],
     rejected: RejectedRow[],
-    decimalSeparator: DecimalSeparator,
-    expenseValue: string | null,
+    confirmed: ParseSettings,
   ) {
+    setParseSettings(confirmed);
     if (accountId) {
-      void saveColumnMapping(accountId, { ...mapping, decimalSeparator, expenseValue });
+      void saveColumnMapping(accountId, { ...mapping, ...savedFormatFields(confirmed) });
     }
     setPendingRows(validRows);
     setPendingRejected(rejected);
@@ -266,8 +285,7 @@ export function ImportWizard({
               rows={parsedRows}
               mapping={mapping}
               onChangeMapping={setMapping}
-              timezone={timezone}
-              defaultDecimalSeparator={settings.decimalSeparator}
+              initialSettings={parseSettings}
               onBack={() => {
                 setShowMappingUi(false);
                 setStep("account");

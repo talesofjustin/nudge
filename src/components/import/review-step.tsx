@@ -5,6 +5,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
 import { runImportChecks, previewImportRows, type RowPreview } from "@/app/(app)/import/actions";
+import { summarizeDateRange } from "@/lib/import-parsing";
 import { tallyRows, type ImportRow, type ImportSubmitRow, type RejectedRow } from "@/lib/import-matching";
 import { resolveTransferFlag, setRecipientBookRule, setRecipientCategoryRule } from "@/app/(app)/transactions/actions";
 import { identityKey } from "@/lib/counterparty-identity";
@@ -147,6 +148,10 @@ export function ReviewStep({
     rejected.length,
   );
   const { newCount, alreadyImportedCount: duplicateCount } = tally;
+  const dateRange = summarizeDateRange(
+    rows.map((r) => r.date),
+    new Date().toISOString().slice(0, 10),
+  );
   const selectedCount = rowStates.filter((r) => r.selected).length;
 
   const visibleRows = useMemo(() => {
@@ -241,6 +246,27 @@ export function ReviewStep({
 
       <MappingSummary mapping={mapping} onEdit={onEditMapping} />
 
+      {dateRange && (
+        <div className="flex flex-col gap-2">
+          <p className="text-[13px] text-muted">
+            Dates found: <span className="font-medium text-foreground">{dateRange.label}</span>
+          </p>
+          {dateRange.warnings.map((w) => (
+            <p
+              key={w}
+              className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger"
+              role="alert"
+            >
+              {w} If that is not right,{" "}
+              <button type="button" onClick={onEditMapping} className="font-medium underline">
+                check the date format
+              </button>
+              .
+            </p>
+          ))}
+        </div>
+      )}
+
       {flags.length > 0 && (
         <div className="flex flex-col gap-3">
           {flags.map((flag) => {
@@ -323,9 +349,9 @@ export function ReviewStep({
 
       {!tally.balanced && (
         <p className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger" role="alert">
-          The row counts don&apos;t add up: the file has {tally.total} rows but {tally.newCount} new +{" "}
+          The row counts do not add up: the file has {tally.total} rows but {tally.newCount} new +{" "}
           {tally.alreadyImportedCount} already imported + {tally.rejectedCount} rejected ={" "}
-          {tally.newCount + tally.alreadyImportedCount + tally.rejectedCount}. Don&apos;t import this file — please
+          {tally.newCount + tally.alreadyImportedCount + tally.rejectedCount}. Do not import this file — please
           report it.
         </p>
       )}

@@ -1,5 +1,5 @@
-import type { DecimalSeparator } from "@/lib/supabase/database.types";
 import { extractCounterpartyIban, extractTransactionTime, extractRecurringReference } from "@/lib/parse-raw-description";
+import { applySign, parseAmountCell, parseDateCell, type ParseSettings } from "@/lib/import-parsing";
 import { normalizeIban } from "@/lib/counterparty-identity";
 import type { ImportRow, RejectedRow } from "@/lib/import-matching";
 
@@ -64,180 +64,10 @@ export function guessColumnMapping(headers: string[]): ColumnMapping {
   };
 }
 
-// Distinct non-empty values seen in a column — used to populate the
-// "which value means expense" picker once a sign column is chosen.
-export function distinctValues(rows: ParsedRow[], column: string): string[] {
-  const seen = new Set<string>();
-  for (const row of rows) {
-    const value = row[column]?.trim();
-    if (value) seen.add(value);
-  }
-  return Array.from(seen);
-}
-
-const EXPENSE_VALUE_HINTS = ["af", "debit", "dr", "out", "withdrawal", "expense", "d"];
-
-// Best-effort guess at which distinct sign-column value means "money out".
-// Always user-confirmable/overridable in the mapping step.
-export function guessExpenseValue(values: string[]): string | null {
-  const lower = values.map((v) => v.toLowerCase().trim());
-  for (const hint of EXPENSE_VALUE_HINTS) {
-    const idx = lower.findIndex((v) => v === hint);
-    if (idx !== -1) return values[idx];
-  }
-  return values[0] ?? null;
-}
-
-// Scans sample values to guess whether "," or "." is the decimal separator.
-// Returns null when inconclusive (e.g. all-integer amounts) rather than
-// silently guessing — callers should fall back to a stored preference.
-export function guessDecimalSeparator(samples: string[]): DecimalSeparator | null {
-  let commaScore = 0;
-  let periodScore = 0;
-
-  for (const raw of samples) {
-    const value = raw?.trim();
-    if (!value) continue;
-    const lastComma = value.lastIndexOf(",");
-    const lastPeriod = value.lastIndexOf(".");
-    if (lastComma === -1 && lastPeriod === -1) continue;
-
-    if (lastComma > lastPeriod) {
-      const decimals = value.length - lastComma - 1;
-      if (decimals >= 1 && decimals <= 2) commaScore++;
-    } else if (lastPeriod > lastComma) {
-      const decimals = value.length - lastPeriod - 1;
-      if (decimals >= 1 && decimals <= 2) periodScore++;
-    }
-  }
-
-  if (commaScore === 0 && periodScore === 0) return null;
-  return commaScore > periodScore ? "comma" : "period";
-}
-
-// Tolerant amount parser: strips currency symbols/whitespace, treats
-// parenthesised values as negative (accounting notation), and interprets
-// "," vs "." as the decimal separator per the caller's locale setting.
-export function parseAmount(
-  raw: string | undefined,
-  decimalSeparator: DecimalSeparator = "period",
-): number | null {
-  if (!raw) return null;
-  let value = raw.trim();
-  if (!value) return null;
-
-  let negative = false;
-  if (value.startsWith("(") && value.endsWith(")")) {
-    negative = true;
-    value = value.slice(1, -1);
-  }
-
-  value = value.replace(/[^0-9.,\-+]/g, "");
-  if (!value) return null;
-
-  value =
-    decimalSeparator === "comma"
-      ? value.replace(/\./g, "").replace(",", ".")
-      : value.replace(/,/g, "");
-
-  const parsed = Number(value);
-  if (Number.isNaN(parsed)) return null;
-  return negative ? -Math.abs(parsed) : parsed;
-}
-
-// Tolerant date parser. Handles ISO (YYYY-MM-DD), unseparated YYYYMMDD (e.g.
-// ING NL exports), day-first DD-MM-YYYY / DD.MM.YYYY (Knab), and MM/DD/YYYY explicitly, then falls back to the native
-// parser for anything else recognisable (e.g. "Jan 5, 2026"). Slash-separated
-// dates are assumed US-style (MM/DD/YYYY) — genuinely ambiguous otherwise.
-// `timezone` (an IANA identifier) only affects the free-text fallback branch:
-// the explicit patterns parse calendar digits directly and are timezone-
-// independent.
-export function parseDate(raw: string | undefined, timezone = "UTC"): string | null {
-  if (!raw) return null;
-  const value = raw.trim();
-  if (!value) return null;
-
-  const iso = /^(\d{4})-(\d{2})-(\d{2})/;
-  if (iso.test(value)) {
-    const date = new Date(`${value.slice(0, 10)}T00:00:00Z`);
-    if (!Number.isNaN(date.getTime())) return date.toISOString();
-  }
-
-  const compact = /^(\d{4})(\d{2})(\d{2})$/;
-  const compactMatch = value.match(compact);
-  if (compactMatch) {
-    const [, y, m, d] = compactMatch;
-    const date = new Date(`${y}-${m}-${d}T00:00:00Z`);
-    if (!Number.isNaN(date.getTime())) return date.toISOString();
-  }
-
-  // Day-first with a dash or dot (Knab "24-11-2026", "24.11.2026"). Must be
-  // handled explicitly: left to the native fallback below, "24-11-2026" is
-  // rejected and "05-11-2026" is silently read as May 11th. An impossible
-  // date (31-02-2026, 13th month) is rejected rather than rolled over.
-  const european = value.match(/^(\d{1,2})[-.](\d{1,2})[-.](\d{4})(?!\d)/);
-  if (european) {
-    const [, d, m, y] = european;
-    const day = Number(d);
-    const month = Number(m);
-    const date = new Date(Date.UTC(Number(y), month - 1, day));
-    if (date.getUTCFullYear() === Number(y) && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
-      return date.toISOString();
-    }
-    return null;
-  }
-
-  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/;
-  const slashMatch = value.match(slash);
-  if (slashMatch) {
-    const [, m, d, y] = slashMatch;
-    const year = y.length === 2 ? `20${y}` : y;
-    const date = new Date(
-      `${year}-${m.padStart(2, "0")}-${d.padStart(2, "0")}T00:00:00Z`,
-    );
-    if (!Number.isNaN(date.getTime())) return date.toISOString();
-  }
-
-  const fallback = new Date(value);
-  if (!Number.isNaN(fallback.getTime())) {
-    try {
-      const parts = new Intl.DateTimeFormat("en-CA", {
-        timeZone: timezone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).formatToParts(fallback);
-      const y = parts.find((p) => p.type === "year")?.value;
-      const m = parts.find((p) => p.type === "month")?.value;
-      const d = parts.find((p) => p.type === "day")?.value;
-      if (y && m && d) {
-        const date = new Date(`${y}-${m}-${d}T00:00:00Z`);
-        if (!Number.isNaN(date.getTime())) return date.toISOString();
-      }
-    } catch {
-      // Invalid/unrecognised timezone identifier — fall through to UTC.
-    }
-    const utc = new Date(
-      Date.UTC(fallback.getFullYear(), fallback.getMonth(), fallback.getDate()),
-    );
-    return utc.toISOString();
-  }
-
-  return null;
-}
-
 function cleanField(value: string | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
 }
-
-export type MapRowsOptions = {
-  decimalSeparator: DecimalSeparator;
-  timezone: string;
-  // Which value in the sign column means "money out". Null = ignore the
-  // sign column (if any) and trust the amount column's own sign.
-  expenseValue: string | null;
-};
 
 export type MappedRow = {
   raw: ParsedRow;
@@ -255,38 +85,43 @@ export type MappedRow = {
   rejectReason: string | null;
 };
 
-export function mapRows(
-  rows: ParsedRow[],
-  mapping: ColumnMapping,
-  options: MapRowsOptions,
-): MappedRow[] {
+// Cell text -> date/amount/sign is entirely lib/import-parsing's job; this
+// only decides which column feeds which parser and records why a row failed.
+export function mapRows(rows: ParsedRow[], mapping: ColumnMapping, settings: ParseSettings): MappedRow[] {
   return rows.map((raw) => {
-    let date = mapping.date ? parseDate(raw[mapping.date], options.timezone) : null;
-    let amount = mapping.amount
-      ? parseAmount(raw[mapping.amount], options.decimalSeparator)
-      : null;
-
     const reasons: string[] = [];
+
+    let date: string | null = null;
+    let hasPreciseTime = false;
     if (!mapping.date) reasons.push("no date column is mapped");
-    else if (date === null) {
+    else if (!settings.dateFormat) reasons.push("no date format is chosen");
+    else {
+      const parsed = parseDateCell(raw[mapping.date], settings.dateFormat);
       const rawDate = raw[mapping.date]?.trim();
-      reasons.push(rawDate ? `date "${rawDate}" isn't a recognised date` : "date is empty");
-    }
-    if (!mapping.amount) reasons.push("no amount column is mapped");
-    else if (amount === null) {
-      const rawAmount = raw[mapping.amount]?.trim();
-      reasons.push(rawAmount ? `amount "${rawAmount}" isn't a number` : "amount is empty");
+      if (parsed.ok) {
+        date = parsed.iso;
+        hasPreciseTime = parsed.time !== null;
+      } else if (parsed.reason === "empty") reasons.push("date is empty");
+      else if (parsed.reason === "calendar") reasons.push(`date "${rawDate}" isn't a real calendar date`);
+      else reasons.push(`date "${rawDate}" doesn't match the format ${settings.dateFormat}`);
     }
 
-    if (amount !== null && mapping.sign && options.expenseValue !== null) {
-      const signValue = raw[mapping.sign]?.trim();
-      if (!signValue) {
-        // Without this the row would silently be treated as income.
-        reasons.push("the debit/credit column is empty, so the sign can't be determined");
-        amount = null;
-      } else {
-        amount = signValue === options.expenseValue ? -Math.abs(amount) : Math.abs(amount);
-      }
+    let amount: number | null = null;
+    if (!mapping.amount) reasons.push("no amount column is mapped");
+    else if (!settings.amountFormat) reasons.push("no amount format is chosen");
+    else {
+      const parsed = parseAmountCell(raw[mapping.amount], settings.amountFormat);
+      if (parsed.ok) {
+        const signed = applySign(
+          parsed.value,
+          mapping.sign ? raw[mapping.sign] : undefined,
+          mapping.sign ? settings.expenseValue : null,
+          settings.invertSign,
+        );
+        if (signed.ok) amount = signed.amount;
+        else reasons.push(signed.reason);
+      } else if (parsed.reason === "empty") reasons.push("amount is empty");
+      else reasons.push(`amount "${raw[mapping.amount]?.trim()}" doesn't match the chosen number format`);
     }
 
     const recipient = mapping.recipient ? cleanField(raw[mapping.recipient]) : null;
@@ -300,10 +135,11 @@ export function mapRows(
     const rawIban = mappedIban ?? extractCounterpartyIban(description);
     const counterpartyIban = rawIban ? normalizeIban(rawIban) : null;
 
-    const time = extractTransactionTime(description);
-    let hasPreciseTime = false;
-    if (date && time) {
-      date = `${date.slice(0, 10)}T${time}.000Z`;
+    // A time already read from the date cell wins; otherwise ING-style
+    // exports carry one in the description's "Datum/Tijd" field.
+    const descriptionTime = hasPreciseTime ? null : extractTransactionTime(description);
+    if (date && descriptionTime) {
+      date = `${date.slice(0, 10)}T${descriptionTime}.000Z`;
       hasPreciseTime = true;
     }
 

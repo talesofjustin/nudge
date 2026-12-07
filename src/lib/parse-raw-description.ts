@@ -1,3 +1,5 @@
+import { extractTimeOfDay } from "@/lib/import-parsing";
+
 export type ParsedDescriptionField = { label: string; value: string };
 
 // ING NL (and similar) exports cram several fields into one free-text
@@ -97,18 +99,13 @@ export function extractRecurringReference(raw: string | null | undefined): strin
   return null;
 }
 
-const DATUM_TIJD_PATTERN = /^(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2}):(\d{2})/;
-
 // Returns just the time-of-day ("HH:MM:SS") — the date portion of
 // "Datum/Tijd" is redundant with the mapped date column and only the time
-// is missing from occurred_at today.
+// is missing from occurred_at today. The text itself is interpreted by
+// lib/import-parsing like every other file date.
 export function extractTransactionTime(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const fields = parseRawDescription(raw);
   const match = fields?.find((f) => f.label.toLowerCase() === "datum/tijd");
-  if (!match) return null;
-  const m = match.value.match(DATUM_TIJD_PATTERN);
-  if (!m) return null;
-  const [, , , , hh, mm, ss] = m;
-  return `${hh}:${mm}:${ss}`;
+  return match ? extractTimeOfDay(match.value) : null;
 }

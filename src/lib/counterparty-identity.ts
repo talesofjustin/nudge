@@ -47,8 +47,9 @@ export function transactionMatchKey(tx: {
 // strings would never match, so precise timestamps are normalized first.
 function matchDateComponent(occurredAt: string, hasPreciseTime: boolean): string {
   if (!hasPreciseTime) return occurredAt.slice(0, 10);
-  const parsed = new Date(occurredAt);
-  return Number.isNaN(parsed.getTime()) ? occurredAt : parsed.toISOString();
+  // Plain string handling (both sides are UTC), not the JS Date parser.
+  const m = occurredAt.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/);
+  return m ? `${m[1]}T${m[2]}` : occurredAt;
 }
 
 // The sign is part of the identity on purpose: a +2000 and a -2000 on the

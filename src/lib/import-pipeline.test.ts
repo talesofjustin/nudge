@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import Papa from "papaparse";
-import { guessColumnMapping, mapRows, parseDate, splitMappedRows, type ParsedRow } from "./csv";
+import { guessColumnMapping, mapRows, splitMappedRows, type ParsedRow } from "./csv";
+import { parseDateCell, resolveParseSettings } from "./import-parsing";
 import { markDuplicates, tallyRows, type ExistingEntry, type ImportRow } from "./import-matching";
 
 // Synthetic, Knab-shaped export: semicolons, DD-MM-YYYY dates, integer
@@ -34,11 +35,19 @@ const FILE_LINES = [
 function parseFile() {
   const parsed = Papa.parse<ParsedRow>(`${HEADER}\r\n${FILE_LINES}`, { header: true, skipEmptyLines: true });
   const mapping = guessColumnMapping(parsed.meta.fields ?? []);
-  const mapped = mapRows(parsed.data, mapping, {
-    decimalSeparator: "comma",
-    timezone: "Europe/Amsterdam",
-    expenseValue: "Afschrijvingen",
+  const resolution = resolveParseSettings({
+    dateValues: parsed.data.map((r) => r[mapping.date!]),
+    amountValues: parsed.data.map((r) => r[mapping.amount!]),
+    signValues: parsed.data.map((r) => r[mapping.sign!]),
+    saved: null,
   });
+  // The file has an impossible date, so no format fits every row and the
+  // wizard would stop on the mapping step; the user picks the closest one
+  // and continues with the listed rejects.
+  assert.equal(resolution.dateDetection.status, "none");
+  assert.equal(resolution.settings.dateFormat, null);
+  const chosen = resolution.dateDetection.status === "none" ? resolution.dateDetection.bestFit!.pattern : null;
+  const mapped = mapRows(parsed.data, mapping, { ...resolution.settings, dateFormat: chosen });
   return { parsedTotal: parsed.data.length, mapping, ...splitMappedRows(mapped, mapping) };
 }
 
@@ -66,12 +75,14 @@ test("mapping guess picks the right Knab columns", () => {
 });
 
 test("DD-MM-YYYY dates are read day-first, never swapped or dropped", () => {
-  assert.equal(parseDate("24-11-2026")?.slice(0, 10), "2026-11-24");
-  assert.equal(parseDate("05-11-2026")?.slice(0, 10), "2026-11-05"); // not May 11th
-  assert.equal(parseDate("01.12.2026")?.slice(0, 10), "2026-12-01");
-  assert.equal(parseDate("31-02-2026"), null);
-  assert.equal(parseDate("20261124")?.slice(0, 10), "2026-11-24");
-  assert.equal(parseDate("2026-11-24")?.slice(0, 10), "2026-11-24");
+  const ymd = (v: string, f: string) => {
+    const r = parseDateCell(v, f);
+    return r.ok ? r.iso.slice(0, 10) : null;
+  };
+  assert.equal(ymd("24-11-2026", "DD-MM-YYYY"), "2026-11-24");
+  assert.equal(ymd("05-11-2026", "DD-MM-YYYY"), "2026-11-05"); // not May 11th
+  assert.equal(ymd("01.12.2026", "DD.MM.YYYY"), "2026-12-01");
+  assert.equal(ymd("31-02-2026", "DD-MM-YYYY"), null);
 });
 
 test("integer amounts keep their value and the sign column decides the sign", () => {
@@ -94,7 +105,7 @@ test("a blank IBAN cell is no IBAN, not a match for other blank-IBAN rows", () =
 test("unreadable rows are rejected with a reason, not dropped", () => {
   const { rejected, rows, parsedTotal } = parseFile();
   assert.equal(rejected.length, 2);
-  assert.match(rejected.find((r) => r.recipient === "Bad Date")!.reason, /31-02-2026.*recognised date/);
+  assert.match(rejected.find((r) => r.recipient === "Bad Date")!.reason, /31-02-2026.*real calendar date/);
   assert.match(rejected.find((r) => r.recipient === "No Amount")!.reason, /amount is empty/i);
   assert.equal(rows.length + rejected.length, parsedTotal);
 });

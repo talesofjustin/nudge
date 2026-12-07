@@ -3,21 +3,29 @@
 import { useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Select, SelectItem } from "@/components/ui/select";
-import { FilterChip } from "@/components/ui/pill";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { mapRows, splitMappedRows, type ColumnMapping, type ParsedRow } from "@/lib/csv";
 import {
-  distinctValues,
-  guessDecimalSeparator,
+  DATE_FORMAT_CANDIDATES,
+  DECIMAL_OPTIONS,
+  THOUSANDS_OPTIONS,
+  checkAmountColumn,
+  checkDateColumn,
+  detectAmountFormat,
+  detectDateFormat,
+  distinctSignValues,
   guessExpenseValue,
-  mapRows,
-  splitMappedRows,
-  type ColumnMapping,
-  type ParsedRow,
-} from "@/lib/csv";
+  parseDateCell,
+  signWarning,
+  validateDatePattern,
+  type ParseSettings,
+} from "@/lib/import-parsing";
 import type { ImportRow, RejectedRow } from "@/lib/import-matching";
-import type { DecimalSeparator } from "@/lib/supabase/database.types";
+import type { DecimalSeparator, ThousandsSeparator } from "@/lib/supabase/database.types";
 
 const UNSET = "__unset__";
+const CUSTOM = "__custom__";
 
 const FIELDS: { key: keyof ColumnMapping; label: string; required: boolean }[] = [
   { key: "date", label: "Date", required: true },
@@ -33,70 +41,142 @@ type Props = {
   rows: ParsedRow[];
   mapping: ColumnMapping;
   onChangeMapping: (mapping: ColumnMapping) => void;
-  timezone: string;
-  defaultDecimalSeparator: DecimalSeparator | null;
+  // Formats resolved for this file (saved, detected, or undecided = null).
+  initialSettings: ParseSettings;
   onBack: () => void;
-  onConfirm: (
-    validRows: ImportRow[],
-    rejected: RejectedRow[],
-    decimalSeparator: DecimalSeparator,
-    expenseValue: string | null,
-  ) => void;
+  onConfirm: (validRows: ImportRow[], rejected: RejectedRow[], settings: ParseSettings) => void;
   notice?: string | null;
   submitError: string | null;
 };
+
+function longDate(iso: string): string {
+  const d = new Date(0);
+  d.setUTCFullYear(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)));
+  const date = d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  return iso.slice(11, 19) === "00:00:00" ? date : `${date} ${iso.slice(11, 16)}`;
+}
+
+function dateSelectionFor(format: string | null): { sel: string; custom: string } {
+  if (!format) return { sel: "", custom: "" };
+  return DATE_FORMAT_CANDIDATES.some((c) => c.pattern === format) ? { sel: format, custom: "" } : { sel: CUSTOM, custom: format };
+}
+
+function Problem({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="rounded-xl border border-danger bg-surface px-3 py-2 text-[12.5px] text-danger" role="alert">
+      {children}
+    </p>
+  );
+}
 
 export function MappingStep({
   headers,
   rows,
   mapping,
   onChangeMapping,
-  timezone,
-  defaultDecimalSeparator,
+  initialSettings,
   onBack,
   onConfirm,
   notice = null,
   submitError,
 }: Props) {
-  const [decimalSeparator, setDecimalSeparator] = useState<DecimalSeparator>(() => {
-    const samples = mapping.amount ? rows.map((r) => r[mapping.amount!]) : [];
-    return guessDecimalSeparator(samples) ?? defaultDecimalSeparator ?? "period";
-  });
+  const initialDate = dateSelectionFor(initialSettings.dateFormat);
+  const [dateSel, setDateSel] = useState(initialDate.sel);
+  const [customDate, setCustomDate] = useState(initialDate.custom);
+  const [decimal, setDecimal] = useState<DecimalSeparator | "">(initialSettings.amountFormat?.decimal ?? "");
+  const [thousands, setThousands] = useState<ThousandsSeparator | "">(initialSettings.amountFormat?.thousands ?? "");
+  const [expenseValue, setExpenseValue] = useState<string | null>(initialSettings.expenseValue);
+  const [invertSign, setInvertSign] = useState(initialSettings.invertSign);
+  const [acceptRejects, setAcceptRejects] = useState(false);
 
-  const [expenseValue, setExpenseValue] = useState<string | null>(() =>
-    mapping.sign ? guessExpenseValue(distinctValues(rows, mapping.sign)) : null,
-  );
+  const dateValues = useMemo(() => (mapping.date ? rows.map((r) => r[mapping.date!]) : []), [rows, mapping.date]);
+  const amountValues = useMemo(() => (mapping.amount ? rows.map((r) => r[mapping.amount!]) : []), [rows, mapping.amount]);
+  const signValues = useMemo(() => (mapping.sign ? distinctSignValues(rows.map((r) => r[mapping.sign!])) : []), [rows, mapping.sign]);
+  const dateDetection = useMemo(() => detectDateFormat(dateValues), [dateValues]);
+  const amountDetection = useMemo(() => detectAmountFormat(amountValues), [amountValues]);
 
-  // Re-guess whenever the user picks a *different* sign column — the
-  // previous expense value wouldn't apply to a new column's values anyway.
-  // Adjusted during render (React's recommended pattern for state that
-  // depends on a prop change) rather than in an effect, which would cause
-  // an extra render pass.
-  const [prevSignColumn, setPrevSignColumn] = useState(mapping.sign);
-  if (mapping.sign !== prevSignColumn) {
-    setPrevSignColumn(mapping.sign);
-    setExpenseValue(mapping.sign ? guessExpenseValue(distinctValues(rows, mapping.sign)) : null);
+  // Picking a different column starts detection over for that column —
+  // adjusted during render (React's pattern for state derived from a prop
+  // change) rather than in an effect.
+  const [prevDateCol, setPrevDateCol] = useState(mapping.date);
+  if (mapping.date !== prevDateCol) {
+    setPrevDateCol(mapping.date);
+    const next = dateSelectionFor(dateDetection.status === "detected" ? dateDetection.pattern : null);
+    setDateSel(next.sel);
+    setCustomDate(next.custom);
+  }
+  const [prevAmountCol, setPrevAmountCol] = useState(mapping.amount);
+  if (mapping.amount !== prevAmountCol) {
+    setPrevAmountCol(mapping.amount);
+    if (amountDetection.status === "detected") {
+      setDecimal(amountDetection.format.decimal);
+      setThousands(amountDetection.format.thousands);
+    } else {
+      setDecimal("");
+      setThousands("");
+    }
+  }
+  const [prevSignCol, setPrevSignCol] = useState(mapping.sign);
+  if (mapping.sign !== prevSignCol) {
+    setPrevSignCol(mapping.sign);
+    setExpenseValue(mapping.sign ? guessExpenseValue(signValues) : null);
   }
 
-  const signValues = mapping.sign ? distinctValues(rows, mapping.sign) : [];
+  const customError = dateSel === CUSTOM ? validateDatePattern(customDate) : null;
+  const dateFormat = dateSel === "" ? null : dateSel === CUSTOM ? (customError ? null : customDate) : dateSel;
 
-  const mapped = useMemo(
-    () => mapRows(rows, mapping, { decimalSeparator, timezone, expenseValue }),
-    [rows, mapping, decimalSeparator, timezone, expenseValue],
+  const settings: ParseSettings = useMemo(
+    () => ({
+      dateFormat,
+      amountFormat: decimal ? { decimal, thousands: thousands || "none" } : null,
+      expenseValue: mapping.sign ? expenseValue : null,
+      invertSign,
+    }),
+    [dateFormat, decimal, thousands, expenseValue, invertSign, mapping.sign],
   );
+  const { amountFormat } = settings;
+
+  const mapped = useMemo(() => mapRows(rows, mapping, settings), [rows, mapping, settings]);
   const { rows: validRows, rejected } = useMemo(() => splitMappedRows(mapped, mapping), [mapped, mapping]);
-  const canConfirm = mapping.date !== null && mapping.amount !== null && validRows.length > 0;
-  // A bank that exports unsigned amounts plus a debit/credit column looks
-  // fine until every amount imports as income — flag it before that happens.
-  const allPositive =
-    !mapping.sign && validRows.length >= 5 && validRows.every((r) => r.amount > 0);
+
+  const dateCheck = dateFormat && mapping.date ? checkDateColumn(dateValues, dateFormat) : null;
+  const amountCheck = amountFormat && mapping.amount ? checkAmountColumn(amountValues, amountFormat) : null;
+  const signProblem = signWarning(
+    validRows.map((r) => r.amount),
+    !!mapping.sign && expenseValue !== null,
+  );
+
+  const needsDateChoice = mapping.date !== null && dateFormat === null;
+  const needsAmountChoice = mapping.amount !== null && amountFormat === null;
+  // Until the formats are chosen every row "fails" only because nothing can
+  // be read yet — that's a pending question, not a list of rejects.
+  const awaitingFormats = needsDateChoice || needsAmountChoice;
+  const rejectsBlock = !awaitingFormats && rejected.length > 0 && !acceptRejects;
+  const canConfirm =
+    mapping.date !== null && mapping.amount !== null && !needsDateChoice && !needsAmountChoice && validRows.length > 0 && !rejectsBlock;
+
+  const blockers: string[] = [];
+  if (needsDateChoice) blockers.push("choose the date format");
+  if (needsAmountChoice) blockers.push("choose the number format");
+  if (rejectsBlock) blockers.push("fix the rejected rows or tick “continue without them”");
+
+  const ambiguousDateExamples =
+    dateDetection.status === "ambiguous" && dateDetection.example
+      ? dateDetection.candidates
+          .map((c) => {
+            const p = parseDateCell(dateDetection.example!, c);
+            return p.ok ? `${longDate(p.iso)} (${c})` : null;
+          })
+          .filter(Boolean)
+          .join(" or ")
+      : null;
 
   return (
     <Card className="flex flex-col gap-6">
       <div>
         <h2 className="text-[15px] font-semibold text-ink">Map your columns</h2>
         <p className="mt-1 text-[13px] text-muted">
-          We matched what we could — double check before importing.
+          We matched what we could — check the columns and the formats below, and fix anything that&apos;s off.
         </p>
       </div>
 
@@ -112,9 +192,7 @@ export function MappingStep({
             key={f.key}
             label={f.required ? f.label : `${f.label} (optional)`}
             value={mapping[f.key] ?? UNSET}
-            onValueChange={(value) =>
-              onChangeMapping({ ...mapping, [f.key]: value === UNSET ? null : value })
-            }
+            onValueChange={(value) => onChangeMapping({ ...mapping, [f.key]: value === UNSET ? null : value })}
           >
             <SelectItem value={UNSET}>{f.required ? "Select column" : "None"}</SelectItem>
             {headers.map((h) => (
@@ -126,34 +204,155 @@ export function MappingStep({
         ))}
       </div>
 
-      <div className="flex flex-col gap-4 rounded-2xl border border-border bg-canvas p-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex flex-col gap-2">
-          <span className="text-[13px] font-medium text-muted">Amount format</span>
-          <div className="flex gap-2">
-            <FilterChip
-              active={decimalSeparator === "period"}
-              onClick={() => setDecimalSeparator("period")}
-            >
-              1,234.56
-            </FilterChip>
-            <FilterChip
-              active={decimalSeparator === "comma"}
-              onClick={() => setDecimalSeparator("comma")}
-            >
-              1.234,56
-            </FilterChip>
-          </div>
+      {/* Date format */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-border bg-canvas p-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Select
+            label="Date format"
+            placeholder="Choose a format…"
+            value={dateSel}
+            onValueChange={(v) => {
+              setDateSel(v);
+              setAcceptRejects(false);
+            }}
+          >
+            {DATE_FORMAT_CANDIDATES.map((c) => (
+              <SelectItem key={c.pattern} value={c.pattern}>
+                {c.pattern}
+              </SelectItem>
+            ))}
+            <SelectItem value={CUSTOM}>Custom format…</SelectItem>
+          </Select>
+          {dateSel === CUSTOM && (
+            <Input
+              id="custom-date-format"
+              label="Custom pattern"
+              value={customDate}
+              placeholder="YYYYMMDD HH:mm"
+              onChange={(e) => setCustomDate(e.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+            />
+          )}
         </div>
 
-        <div className="flex flex-1 flex-col gap-2 sm:max-w-xs">
+        {dateSel === CUSTOM && (
+          <p className="text-[12px] text-muted">
+            Tokens: DD (or D) day · MM (or M) month · YYYY or YY year · HH hours · mm minutes · ss seconds. Anything
+            else is matched literally, e.g. DD-MM-YYYY or YYYYMMDD HH:mm.
+          </p>
+        )}
+        {customError && <Problem>{customError}</Problem>}
+
+        {mapping.date && dateDetection.status === "detected" && dateSel === dateDetection.pattern && (
+          <p className="text-[12px] text-muted">
+            {dateDetection.basis === "order"
+              ? `Detected ${dateDetection.pattern}: day-first and month-first both fit every date, and only this one keeps the rows in date order.`
+              : `Detected ${dateDetection.pattern}: it reads every date in the file.`}
+          </p>
+        )}
+        {mapping.date && dateDetection.status === "ambiguous" && dateSel === "" && (
+          <Problem>
+            These dates can be read more than one way, and the order of the rows doesn&apos;t settle it
+            {dateDetection.example && ambiguousDateExamples
+              ? `: “${dateDetection.example}” is ${ambiguousDateExamples}`
+              : ""}
+            . Choose the right format above.
+          </Problem>
+        )}
+        {mapping.date && dateDetection.status === "none" && dateSel === "" && (
+          <Problem>
+            No standard format reads every date in this file
+            {dateDetection.bestFit
+              ? ` (closest: ${dateDetection.bestFit.pattern}, ${dateDetection.bestFit.matched} of ${dateDetection.bestFit.total})`
+              : ""}
+            . Pick a format or enter a custom pattern.
+          </Problem>
+        )}
+        {dateCheck && dateCheck.failures.length > 0 && (
+          <Problem>
+            {dateCheck.failures.length} of {dateCheck.total} dates do not match {dateFormat}, for example{" "}
+            {dateCheck.failures
+              .slice(0, 3)
+              .map((f) => `“${f.value}” (row ${f.index + 1})`)
+              .join(", ")}
+            . Those rows will be rejected unless you change the format.
+          </Problem>
+        )}
+      </div>
+
+      {/* Amount format and sign */}
+      <div className="flex flex-col gap-4 rounded-2xl border border-border bg-canvas p-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Select
+            label="Decimal separator"
+            placeholder="Choose…"
+            value={decimal}
+            onValueChange={(v) => {
+              setDecimal(v as DecimalSeparator);
+              if (!thousands) setThousands("none");
+              setAcceptRejects(false);
+            }}
+          >
+            {DECIMAL_OPTIONS.map((o) => (
+              <SelectItem key={o.value} value={o.value}>
+                {o.label}
+              </SelectItem>
+            ))}
+          </Select>
+          <Select
+            label="Thousands separator"
+            placeholder="Choose…"
+            value={thousands}
+            onValueChange={(v) => {
+              setThousands(v as ThousandsSeparator);
+              setAcceptRejects(false);
+            }}
+          >
+            {THOUSANDS_OPTIONS.map((o) => (
+              <SelectItem key={o.value} value={o.value}>
+                {o.label}
+              </SelectItem>
+            ))}
+          </Select>
+        </div>
+
+        {mapping.amount && amountDetection.status === "detected" && decimal === amountDetection.format.decimal && (
+          <p className="text-[12px] text-muted">
+            {amountDetection.usesSeparators
+              ? "Detected from all amounts in the file."
+              : "This file only has whole numbers, so the separators can't be learned from it — they don't affect this import."}
+          </p>
+        )}
+        {mapping.amount && amountDetection.status === "ambiguous" && !decimal && (
+          <Problem>
+            The amounts can be read more than one way:{" "}
+            {amountDetection.readings.map((r) => `“${r.example.raw}” as ${r.example.value}`).join(" or ")}. Choose the
+            separators above.
+          </Problem>
+        )}
+        {mapping.amount && amountDetection.status === "none" && !decimal && (
+          <Problem>The amounts don&apos;t follow one number format. Choose the separators above.</Problem>
+        )}
+        {amountCheck && amountCheck.failures.length > 0 && (
+          <Problem>
+            {amountCheck.failures.length} of {amountCheck.total} amounts do not match this number format, for
+            example{" "}
+            {amountCheck.failures
+              .slice(0, 3)
+              .map((f) => `“${f.value}” (row ${f.index + 1})`)
+              .join(", ")}
+            . Those rows will be rejected unless you change the format.
+          </Problem>
+        )}
+
+        <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
           <Select
             label="Debit/credit column (optional)"
             value={mapping.sign ?? UNSET}
-            onValueChange={(value) =>
-              onChangeMapping({ ...mapping, sign: value === UNSET ? null : value })
-            }
+            onValueChange={(value) => onChangeMapping({ ...mapping, sign: value === UNSET ? null : value })}
           >
-            <SelectItem value={UNSET}>None — use amount&apos;s own sign</SelectItem>
+            <SelectItem value={UNSET}>None — amounts carry their own sign</SelectItem>
             {headers.map((h) => (
               <SelectItem key={h} value={h}>
                 {h}
@@ -161,78 +360,115 @@ export function MappingStep({
             ))}
           </Select>
 
-          {mapping.sign && (
+          {mapping.sign ? (
             <Select
               label="Which value means money out?"
-              value={expenseValue ?? UNSET}
-              onValueChange={(value) => setExpenseValue(value === UNSET ? null : value)}
+              placeholder="Select value"
+              value={expenseValue ?? ""}
+              onValueChange={(value) => setExpenseValue(value)}
             >
-              <SelectItem value={UNSET}>Select value</SelectItem>
               {signValues.map((v) => (
                 <SelectItem key={v} value={v}>
                   {v}
                 </SelectItem>
               ))}
             </Select>
+          ) : (
+            <div />
           )}
+        </div>
+
+        <label className="flex items-center gap-2 text-[13px] text-foreground">
+          <input
+            type="checkbox"
+            checked={invertSign}
+            onChange={(e) => setInvertSign(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-border accent-[var(--violet-600)]"
+          />
+          Flip all signs (money out is positive in this file)
+        </label>
+
+        {signProblem && <Problem>{signProblem}</Problem>}
+      </div>
+
+      {/* Live preview of the first five rows */}
+      <div className="flex flex-col gap-2">
+        <h3 className="text-[13px] font-medium text-muted">Preview — first 5 rows as they will be read</h3>
+        <div className="overflow-x-auto rounded-2xl border border-border">
+          <table className="w-full text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-border bg-canvas text-[11px] font-medium tracking-wide text-muted uppercase">
+                <th className="px-3 py-2">Row</th>
+                <th className="px-3 py-2">Date</th>
+                <th className="px-3 py-2">Amount</th>
+                <th className="px-3 py-2">Recipient</th>
+              </tr>
+            </thead>
+            <tbody>
+              {mapped.slice(0, 5).map((m, i) => {
+                const rawDate = mapping.date ? (m.raw[mapping.date] ?? "") : "";
+                const rawAmount = mapping.amount ? (m.raw[mapping.amount] ?? "") : "";
+                return (
+                  <tr key={i} className="border-b border-border last:border-0">
+                    <td className="px-3 py-2 text-muted">{i + 1}</td>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      <span className="text-muted">{rawDate.trim() || "—"}</span>
+                      <span className="text-muted-2"> → </span>
+                      {m.date ? <span className="text-foreground">{longDate(m.date)}</span> : <span className="text-danger">not read</span>}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 tabular-nums">
+                      <span className="text-muted">{rawAmount.trim() || "—"}</span>
+                      <span className="text-muted-2"> → </span>
+                      {m.amount !== null ? (
+                        <span className="text-foreground">{m.amount.toFixed(2)}</span>
+                      ) : (
+                        <span className="text-danger">not read</span>
+                      )}
+                    </td>
+                    <td className="max-w-[16rem] truncate px-3 py-2 text-foreground">{m.recipient || "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-2xl border border-border">
-        <table className="w-full text-left text-[13px]">
-          <thead>
-            <tr className="border-b border-border bg-canvas">
-              {headers.map((h) => (
-                <th key={h} className="whitespace-nowrap px-3 py-2 font-medium text-muted">
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.slice(0, 5).map((row, i) => (
-              <tr key={i} className="border-b border-border last:border-0">
-                {headers.map((h) => (
-                  <td key={h} className="whitespace-nowrap px-3 py-2 text-foreground">
-                    {row[h]}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
       <p className="text-[13px] text-muted">
-        {rows.length} row{rows.length === 1 ? "" : "s"} in file · {validRows.length} ready to review
-        {rejected.length > 0 && (
+        {awaitingFormats
+          ? `${rows.length} row${rows.length === 1 ? "" : "s"} in file · choose the formats above to read them`
+          : `${rows.length} row${rows.length === 1 ? "" : "s"} in file · ${validRows.length} read successfully`}
+        {!awaitingFormats && rejected.length > 0 && (
           <>
             {" "}
-            · <span className="font-medium text-danger">{rejected.length} can&apos;t be read</span>
+            · <span className="font-medium text-danger">{rejected.length} cannot be read</span>
           </>
         )}
       </p>
 
-      {allPositive && (
-        <p className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger" role="alert">
-          Every amount in this file is positive, so everything would import as income. If your bank uses a
-          separate debit/credit column, choose it above.
-        </p>
-      )}
-
-      {rejected.length > 0 && (
-        <div className="rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger" role="alert">
+      {!awaitingFormats && rejected.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-xl border border-danger bg-surface px-4 py-3 text-[13px] text-danger" role="alert">
           <p className="font-medium">
-            {rejected.length} row{rejected.length === 1 ? "" : "s"} can&apos;t be imported with this mapping:
+            {rejected.length} row{rejected.length === 1 ? "" : "s"} cannot be imported with these settings:
           </p>
-          <ul className="mt-1 list-disc pl-5">
+          <ul className="list-disc pl-5">
             {rejected.slice(0, 5).map((r) => (
               <li key={r.rowNumber}>
                 Row {r.rowNumber}: {r.reason}
               </li>
             ))}
           </ul>
-          {rejected.length > 5 && <p className="mt-1">…and {rejected.length - 5} more (all listed on the next step).</p>}
+          {rejected.length > 5 && <p>…and {rejected.length - 5} more (all listed on the next step).</p>}
+          <label className="mt-1 flex items-center gap-2 text-foreground">
+            <input
+              type="checkbox"
+              checked={acceptRejects}
+              onChange={(e) => setAcceptRejects(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-border accent-[var(--violet-600)]"
+            />
+            Continue without these {rejected.length} row{rejected.length === 1 ? "" : "s"} — they will not be imported
+            and stay listed as rejected
+          </label>
         </div>
       )}
 
@@ -242,19 +478,16 @@ export function MappingStep({
         </p>
       )}
 
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-4">
         <Button variant="ghost" type="button" onClick={onBack}>
           Back
         </Button>
-        <Button
-          type="button"
-          disabled={!canConfirm}
-          onClick={() =>
-            onConfirm(validRows, rejected, decimalSeparator, expenseValue)
-          }
-        >
-          Review {validRows.length} transaction{validRows.length === 1 ? "" : "s"}
-        </Button>
+        <div className="flex items-center gap-3">
+          {!canConfirm && blockers.length > 0 && <span className="text-[12px] text-muted">First: {blockers.join(" and ")}.</span>}
+          <Button type="button" disabled={!canConfirm} onClick={() => onConfirm(validRows, rejected, settings)}>
+            Review {validRows.length} transaction{validRows.length === 1 ? "" : "s"}
+          </Button>
+        </div>
       </div>
     </Card>
   );

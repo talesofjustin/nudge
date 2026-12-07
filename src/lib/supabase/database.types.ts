@@ -33,6 +33,7 @@
 
 export type AccountType = "bank" | "paypal" | "credit_card" | "other";
 export type DecimalSeparator = "period" | "comma";
+export type ThousandsSeparator = "none" | "period" | "comma" | "space" | "apostrophe";
 export type ThemePreference = "light" | "dark" | "system";
 export type CategoryKind = "spending" | "saving";
 export type CategorySource = "manual" | "auto";
@@ -50,6 +51,12 @@ export type SavedColumnMapping = {
   // Absent on mappings saved before bank references were supported.
   reference?: string | null;
   decimalSeparator: DecimalSeparator;
+  // The next three are absent on mappings saved before per-file format
+  // detection; see lib/import-parsing for how a missing value is handled.
+  thousandsSeparator?: ThousandsSeparator;
+  // A date pattern such as "DD-MM-YYYY" (built-in or custom).
+  dateFormat?: string | null;
+  invertSign?: boolean;
   expenseValue: string | null;
 };
 
