@@ -9,25 +9,52 @@
 //  2. The format is decided per FILE, from the whole column, never per cell
 //     — a cell like "05-11-2026" is only meaningful next to its neighbours.
 
+// A date format is either an ORDER code — "DMY", "MDY" or "YMD", the reading
+// the mapping step offers — or a custom pattern ("YYYYMMDD HH:mm"). An order
+// code reads 1 or 2 digit day/month (leading zeros never matter), a 4 digit
+// (or 2 digit) year, any of "-", "/", "." or space between the parts, and an
+// optional time of day; compact YYYYMMDD is YMD.
+export type DateOrder = "DMY" | "MDY" | "YMD";
+
 export type DateCandidate = {
-  pattern: string;
-  // Candidates that read the same fields in the same order with the same
-  // separator ("DD-MM-YYYY" / "D-M-YYYY") are one reading; the first listed
-  // (the stricter) wins when both fit.
-  reading: string;
+  pattern: DateOrder;
+  label: string;
 };
 
 export const DATE_FORMAT_CANDIDATES: DateCandidate[] = [
-  { pattern: "DD-MM-YYYY", reading: "dmy-" },
-  { pattern: "DD/MM/YYYY", reading: "dmy/" },
-  { pattern: "DD.MM.YYYY", reading: "dmy." },
-  { pattern: "MM/DD/YYYY", reading: "mdy/" },
-  { pattern: "YYYY-MM-DD", reading: "ymd-" },
-  { pattern: "YYYY/MM/DD", reading: "ymd/" },
-  { pattern: "YYYYMMDD", reading: "ymd" },
-  { pattern: "DD-MM-YY", reading: "dmy2-" },
-  { pattern: "D-M-YYYY", reading: "dmy-" },
+  { pattern: "DMY", label: "Day/Month/Year" },
+  { pattern: "MDY", label: "Month/Day/Year" },
+  { pattern: "YMD", label: "Year/Month/Day" },
 ];
+
+// Formats saved before order codes existed. They read the same fields in the
+// same order, so each maps onto the order code (which only accepts more:
+// unpadded numbers and other separators).
+const LEGACY_FORMATS: Record<string, DateOrder> = {
+  "DD-MM-YYYY": "DMY",
+  "DD/MM/YYYY": "DMY",
+  "DD.MM.YYYY": "DMY",
+  "D-M-YYYY": "DMY",
+  "DD-MM-YY": "DMY",
+  "MM/DD/YYYY": "MDY",
+  "YYYY-MM-DD": "YMD",
+  "YYYY/MM/DD": "YMD",
+  YYYYMMDD: "YMD",
+};
+
+export function normalizeDateFormat(format: string): string {
+  return LEGACY_FORMATS[format.trim()] ?? format.trim();
+}
+
+function isOrder(format: string): format is DateOrder {
+  return format === "DMY" || format === "MDY" || format === "YMD";
+}
+
+// "Month/Day/Year" for an order code, the pattern itself for a custom one.
+export function describeDateFormat(format: string): string {
+  const f = normalizeDateFormat(format);
+  return DATE_FORMAT_CANDIDATES.find((c) => c.pattern === f)?.label ?? f;
+}
 
 type FieldName = "year4" | "year2" | "month" | "day" | "hour" | "minute" | "second";
 
@@ -36,8 +63,8 @@ type Compiled = { regex: RegExp; fields: FieldName[] } | { error: string };
 const TOKENS: { token: string; source: string; field: FieldName }[] = [
   { token: "YYYY", source: "(\\d{4})", field: "year4" },
   { token: "YY", source: "(\\d{2})", field: "year2" },
-  { token: "DD", source: "(\\d{2})", field: "day" },
-  { token: "MM", source: "(\\d{2})", field: "month" },
+  { token: "DD", source: "(\\d{1,2})", field: "day" },
+  { token: "MM", source: "(\\d{1,2})", field: "month" },
   { token: "HH", source: "(\\d{2})", field: "hour" },
   { token: "mm", source: "(\\d{2})", field: "minute" },
   { token: "ss", source: "(\\d{2})", field: "second" },
@@ -95,6 +122,7 @@ function compile(pattern: string): Compiled {
 // Null when the pattern is usable, otherwise a message for the user.
 export function validateDatePattern(pattern: string): string | null {
   if (!pattern.trim()) return "Enter a pattern, for example DD-MM-YYYY.";
+  if (isOrder(normalizeDateFormat(pattern))) return null;
   const compiled = compile(pattern);
   return "error" in compiled ? compiled.error : null;
 }
@@ -120,10 +148,57 @@ function isRealDate(year: number, month: number, day: number): boolean {
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
 }
 
-// Parses one cell under one pattern; never guesses another reading.
-export function parseDateCell(raw: string | null | undefined, pattern: string): DateParse {
+// The shape of a date cell, before any role is assigned to its numbers.
+type DateParts = {
+  parts: [string, string, string];
+  compact: boolean;
+  time: { h: number; m: number; s: number } | null;
+};
+
+const TIME_TAIL = "(?:(?:T|\\s+)(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?:[.,]\\d{1,9})?\\s*Z?)?";
+const SEPARATED_DATE = new RegExp(`^\\s*(\\d{1,4})([-/. ])(\\d{1,2})\\2(\\d{1,4})${TIME_TAIL}\\s*$`);
+const COMPACT_DATE = new RegExp(`^\\s*(\\d{4})(\\d{2})(\\d{2})${TIME_TAIL}\\s*$`);
+
+function splitDate(value: string): DateParts | null {
+  const sep = value.match(SEPARATED_DATE);
+  const compact = sep ? null : value.match(COMPACT_DATE);
+  const m = sep ?? compact;
+  if (!m) return null;
+  const at = sep ? 5 : 4;
+  return {
+    parts: sep ? [m[1], m[3], m[4]] : [m[1], m[2], m[3]],
+    compact: !sep,
+    time: m[at] !== undefined ? { h: Number(m[at]), m: Number(m[at + 1]), s: Number(m[at + 2] ?? 0) } : null,
+  };
+}
+
+// Which of the three numbers is the day, month and year under an order.
+const ROLE_POSITIONS: Record<DateOrder, { day: number; month: number; year: number }> = {
+  DMY: { day: 0, month: 1, year: 2 },
+  MDY: { day: 1, month: 0, year: 2 },
+  YMD: { day: 2, month: 1, year: 0 },
+};
+
+const expandYear = (text: string): number | null =>
+  text.length === 4 ? Number(text) : text.length === 2 ? (Number(text) < 70 ? 2000 : 1900) + Number(text) : null;
+
+// Parses one cell under one format; never guesses another reading.
+export function parseDateCell(raw: string | null | undefined, format: string): DateParse {
   const value = raw?.trim();
   if (!value) return { ok: false, reason: "empty" };
+  const pattern = normalizeDateFormat(format);
+
+  if (isOrder(pattern)) {
+    const split = splitDate(value);
+    if (!split || (split.compact && pattern !== "YMD")) return { ok: false, reason: "format" };
+    const pos = ROLE_POSITIONS[pattern];
+    const dayText = split.parts[pos.day];
+    const monthText = split.parts[pos.month];
+    const year = expandYear(split.parts[pos.year]);
+    if (year === null || dayText.length > 2 || monthText.length > 2) return { ok: false, reason: "format" };
+    return finishDate(year, Number(monthText), Number(dayText), split.time);
+  }
+
   const compiled = compile(pattern);
   if ("error" in compiled) return { ok: false, reason: "format" };
 
@@ -137,17 +212,17 @@ export function parseDateCell(raw: string | null | undefined, pattern: string): 
   });
 
   const year = got.year4 ?? (got.year2 !== undefined ? (got.year2 < 70 ? 2000 : 1900) + got.year2 : NaN);
-  const month = got.month!;
-  const day = got.day!;
+  const time = got.hour !== undefined ? { h: got.hour, m: got.minute ?? 0, s: got.second ?? 0 } : null;
+  return finishDate(year, got.month!, got.day!, time);
+}
+
+function finishDate(year: number, month: number, day: number, t: { h: number; m: number; s: number } | null): DateParse {
   if (!isRealDate(year, month, day)) return { ok: false, reason: "calendar" };
 
   let time: string | null = null;
-  if (got.hour !== undefined) {
-    const h = got.hour;
-    const m = got.minute ?? 0;
-    const s = got.second ?? 0;
-    if (h > 23 || m > 59 || s > 59) return { ok: false, reason: "calendar" };
-    time = `${pad(h)}:${pad(m)}:${pad(s)}`;
+  if (t) {
+    if (t.h > 23 || t.m > 59 || t.s > 59) return { ok: false, reason: "calendar" };
+    time = `${pad(t.h)}:${pad(t.m)}:${pad(t.s)}`;
   }
 
   return {
@@ -189,13 +264,23 @@ export function checkDateColumn(values: (string | undefined)[], pattern: string)
 
 export type DateDetection =
   | { status: "empty" }
-  | { status: "detected"; pattern: string; basis: "unique" | "order" }
+  | {
+      status: "detected";
+      pattern: DateOrder;
+      // "unique": the values leave one reading. "order": several fit and
+      // only this one keeps the rows in date order.
+      basis: "unique" | "order";
+      // Why, in words ("the second number goes up to 31, so it is the day…").
+      why: string;
+      // A value that shows the reading off (the one with the biggest day).
+      example: string | null;
+    }
   // More than one reading survives and file order doesn't settle it: the
   // user must choose. `example` is a value that reads differently.
-  | { status: "ambiguous"; candidates: string[]; example: string | null }
-  // No standard format reads every date. `bestFit` is the closest, offered
-  // as a starting point only.
-  | { status: "none"; bestFit: { pattern: string; matched: number; total: number } | null };
+  | { status: "ambiguous"; candidates: DateOrder[]; example: string | null }
+  // No order reads every date. `bestFit` is the closest, offered as a
+  // starting point only.
+  | { status: "none"; bestFit: { pattern: DateOrder; matched: number; total: number } | null };
 
 function timestamp(p: Extract<DateParse, { ok: true }>): number {
   const d = new Date(0);
@@ -214,44 +299,89 @@ function isMonotonic(seq: number[]): boolean {
   return up || down;
 }
 
+const ORDINAL = ["first", "second", "third"];
+
+// The evidence behind a detected order, from the numbers themselves.
+function explainOrder(order: DateOrder, shapes: DateParts[], present: string[]): { why: string; example: string | null } {
+  const pos = ROLE_POSITIONS[order];
+  const dayValues = shapes.map((s) => Number(s.parts[pos.day]));
+  const dayMax = Math.max(...dayValues);
+  const yearDigits = Math.max(...shapes.map((s) => s.parts[pos.year].length));
+
+  const clauses: string[] = [];
+  if (dayMax > 12) {
+    const others = [0, 1, 2].filter((p) => p !== pos.day && p !== pos.year);
+    clauses.push(`the ${ORDINAL[pos.day]} number goes up to ${dayMax}, so it is the day and the ${ORDINAL[others[0]]} is the month`);
+  }
+  clauses.push(
+    shapes.every((s) => s.compact)
+      ? "eight digits in a row are year, month, day"
+      : yearDigits === 4
+        ? `the ${ORDINAL[pos.year]} number has four digits, so it is the year`
+        : `the ${ORDINAL[pos.year]} number has two digits, so it is the year`,
+  );
+  const exampleAt = dayMax > 12 ? dayValues.indexOf(dayMax) : 0;
+  return { why: clauses.join("; "), example: present[exampleAt] ?? null };
+}
+
 export function detectDateFormat(values: (string | undefined)[]): DateDetection {
   const present = values.map((v) => v?.trim() ?? "").filter(Boolean);
   if (present.length === 0) return { status: "empty" };
 
+  const shapes = present.map(splitDate);
+  // A two digit year first ("26-05-31") is only believable when a number
+  // above 31 proves that position is the year; otherwise the year is last.
+  const yearFirstProven =
+    shapes.every((s) => s !== null && (s.compact || s.parts[0].length === 4)) ||
+    shapes.some((s) => s !== null && !s.compact && s.parts[0].length <= 2 && Number(s.parts[0]) >= 32);
+
   // Keep only readings under which EVERY value is a valid calendar date.
-  const seen = new Set<string>();
-  const survivors: { pattern: string; sequence: number[] }[] = [];
-  let bestFit: { pattern: string; matched: number; total: number } | null = null;
+  const survivors: { pattern: DateOrder; sequence: number[] }[] = [];
+  let bestFit: { pattern: DateOrder; matched: number; total: number } | null = null;
 
   for (const candidate of DATE_FORMAT_CANDIDATES) {
-    if (seen.has(candidate.reading)) continue;
+    if (candidate.pattern === "YMD" && !yearFirstProven) continue;
     const parsed = present.map((v) => parseDateCell(v, candidate.pattern));
     const matched = parsed.filter((p) => p.ok).length;
     if (matched === present.length) {
-      seen.add(candidate.reading);
       survivors.push({
         pattern: candidate.pattern,
         sequence: parsed.map((p) => timestamp(p as Extract<DateParse, { ok: true }>)),
       });
-    } else if (!bestFit || matched > bestFit.matched) {
-      bestFit = matched > 0 ? { pattern: candidate.pattern, matched, total: present.length } : bestFit;
+    } else if (matched > 0 && (!bestFit || matched > bestFit.matched)) {
+      bestFit = { pattern: candidate.pattern, matched, total: present.length };
     }
   }
 
   if (survivors.length === 0) return { status: "none", bestFit };
 
   // Readings that give every value the same date are one reading for this
-  // file (e.g. every row is 05-05-… under both DD/MM and MM/DD).
+  // file (e.g. every row is 05-05-… under both DMY and MDY).
   const distinct: typeof survivors = [];
   for (const s of survivors) {
     if (!distinct.some((d) => d.sequence.every((t, i) => t === s.sequence[i]))) distinct.push(s);
   }
-  if (distinct.length === 1) return { status: "detected", pattern: distinct[0].pattern, basis: "unique" };
+
+  const parts = shapes as DateParts[];
+  if (distinct.length === 1) {
+    const { why, example } = explainOrder(distinct[0].pattern, parts, present);
+    return { status: "detected", pattern: distinct[0].pattern, basis: "unique", why, example };
+  }
 
   // Bank exports are sorted by date: prefer the reading that keeps the file
   // in order (ascending or descending).
   const ordered = distinct.filter((s) => isMonotonic(s.sequence));
-  if (ordered.length === 1) return { status: "detected", pattern: ordered[0].pattern, basis: "order" };
+  if (ordered.length === 1) {
+    const { example } = explainOrder(ordered[0].pattern, parts, present);
+    const others = distinct.filter((d) => d !== ordered[0]).map((d) => describeDateFormat(d.pattern));
+    return {
+      status: "detected",
+      pattern: ordered[0].pattern,
+      basis: "order",
+      why: `${[describeDateFormat(ordered[0].pattern), ...others].join(" and ")} both fit every date, and only ${describeDateFormat(ordered[0].pattern)} keeps the rows in date order`,
+      example,
+    };
+  }
 
   const contenders = ordered.length > 1 ? ordered : distinct;
   const exampleAt = contenders[0].sequence.findIndex((t, i) => contenders.some((c) => c.sequence[i] !== t));

@@ -1,5 +1,5 @@
 import { extractCounterpartyIban, extractTransactionTime, extractRecurringReference } from "@/lib/parse-raw-description";
-import { applySign, parseAmountCell, parseDateCell, type ParseSettings } from "@/lib/import-parsing";
+import { applySign, describeDateFormat, detectAmountColumn, parseAmountCell, parseDateCell, type ParseSettings } from "@/lib/import-parsing";
 import { normalizeIban } from "@/lib/counterparty-identity";
 import type { ImportRow, RejectedRow } from "@/lib/import-matching";
 
@@ -52,8 +52,14 @@ function guessColumn(headers: string[], hints: string[]): string | null {
   return null;
 }
 
-export function guessColumnMapping(headers: string[]): ColumnMapping {
-  return {
+// With the file's rows the amount column is found from its content (a
+// column whose values read as numbers), the header only deciding between
+// candidates; without rows only header names can be used.
+export function guessColumnMappingWithNotes(
+  headers: string[],
+  rows?: ParsedRow[],
+): { mapping: ColumnMapping; notes: string[] } {
+  const mapping: ColumnMapping = {
     date: guessColumn(headers, DATE_HINTS),
     amount: guessColumn(headers, AMOUNT_HINTS),
     recipient: guessColumn(headers, RECIPIENT_HINTS),
@@ -62,6 +68,17 @@ export function guessColumnMapping(headers: string[]): ColumnMapping {
     counterpartyIban: guessColumn(headers, COUNTERPARTY_IBAN_HINTS),
     reference: guessColumn(headers, REFERENCE_HINTS),
   };
+  const notes: string[] = [];
+  if (rows) {
+    const found = detectAmountColumn(headers, rows, [mapping.date, mapping.reference, mapping.sign, mapping.counterpartyIban]);
+    mapping.amount = found?.column ?? null;
+    if (found?.note) notes.push(found.note);
+  }
+  return { mapping, notes };
+}
+
+export function guessColumnMapping(headers: string[], rows?: ParsedRow[]): ColumnMapping {
+  return guessColumnMappingWithNotes(headers, rows).mapping;
 }
 
 function cleanField(value: string | undefined): string | null {
@@ -103,7 +120,7 @@ export function mapRows(rows: ParsedRow[], mapping: ColumnMapping, settings: Par
         hasPreciseTime = parsed.time !== null;
       } else if (parsed.reason === "empty") reasons.push("date is empty");
       else if (parsed.reason === "calendar") reasons.push(`date "${rawDate}" isn't a real calendar date`);
-      else reasons.push(`date "${rawDate}" doesn't match the format ${settings.dateFormat}`);
+      else reasons.push(`date "${rawDate}" doesn't match the format ${describeDateFormat(settings.dateFormat)}`);
     }
 
     let amount: number | null = null;

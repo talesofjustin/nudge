@@ -13,7 +13,7 @@ import { DoneStep } from "@/components/import/done-step";
 import { PdfAccountStep } from "@/components/import/pdf-account-step";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
 import type { BookInfo } from "@/components/transactions/book-picker";
-import { guessColumnMapping, mapRows, splitMappedRows, type ColumnMapping, type ParsedRow } from "@/lib/csv";
+import { guessColumnMappingWithNotes, mapRows, splitMappedRows, type ColumnMapping, type ParsedRow } from "@/lib/csv";
 import {
   importTransactions,
   markOwnAccountTransfer,
@@ -222,7 +222,7 @@ export function ImportWizard({
         setMappingNotice(null);
 
         const saved = selectedAccount?.columnMapping;
-        const guessed = guessColumnMapping(fields);
+        const { mapping: guessed, notes: guessNotes } = guessColumnMappingWithNotes(fields, results.data);
         // A mapping saved for this account may not fit this file (a different
         // bank's export, renamed columns). Applying it anyway would reject
         // every row, so fall back to the mapping step and say why.
@@ -274,6 +274,9 @@ export function ImportWizard({
             );
           } else if (resolution.problems.length > 0) {
             setMappingNotice(`${resolution.problems.join(" ")} Check the formats below.`);
+          }
+          if (columns === guessed && guessNotes.length > 0) {
+            setMappingNotice((prev) => [prev, ...guessNotes].filter(Boolean).join(" "));
           }
           setMapping(columns);
           setShowMappingUi(true);

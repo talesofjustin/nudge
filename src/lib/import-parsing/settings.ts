@@ -1,6 +1,6 @@
 import type { SavedColumnMapping } from "@/lib/supabase/database.types";
 import { checkAmountColumn, detectAmountFormat, distinctSignValues, guessExpenseValue, legacyAmountFormat, type AmountDetection, type AmountFormat } from "./amounts";
-import { checkDateColumn, detectDateFormat, type DateDetection } from "./dates";
+import { checkDateColumn, describeDateFormat, detectDateFormat, normalizeDateFormat, type DateDetection } from "./dates";
 
 // Everything that decides how cell text becomes a date / signed amount.
 // null = not decided yet (ambiguous or nothing fits): the user must choose.
@@ -32,7 +32,8 @@ export function savedFormatFields(settings: ParseSettings): Pick<SavedColumnMapp
 
 export function settingsFromSaved(saved: SavedColumnMapping): ParseSettings {
   return {
-    dateFormat: saved.dateFormat ?? null,
+    // Formats saved as a pattern ("DD-MM-YYYY") become the order they read.
+    dateFormat: saved.dateFormat ? normalizeDateFormat(saved.dateFormat) : null,
     amountFormat: saved.thousandsSeparator
       ? { decimal: saved.decimalSeparator, thousands: saved.thousandsSeparator }
       : legacyAmountFormat(saved.decimalSeparator),
@@ -62,12 +63,12 @@ export function resolveParseSettings(input: {
   if (savedSettings?.dateFormat) {
     const check = checkDateColumn(dateValues, savedSettings.dateFormat);
     if (check.failures.length === 0) dateFormat = savedSettings.dateFormat;
-    else problems.push(`The saved date format (${savedSettings.dateFormat}) doesn't fit this file: ${check.failures.length} of ${check.total} dates don't match it.`);
+    else problems.push(`The saved date format (${describeDateFormat(savedSettings.dateFormat)}) doesn't fit this file: ${check.failures.length} of ${check.total} dates don't match it.`);
   }
   if (!dateFormat) {
     if (dateDetection.status === "detected") dateFormat = dateDetection.pattern;
     else if (dateDetection.status === "ambiguous") {
-      problems.push(`The dates can be read in more than one way (${dateDetection.candidates.join(" or ")}) and the order of the rows doesn't settle it. Choose the right format.`);
+      problems.push(`The dates can be read in more than one way (${dateDetection.candidates.map(describeDateFormat).join(" or ")}) and the order of the rows doesn't settle it. Choose the right format.`);
     } else if (dateDetection.status === "none") {
       problems.push("No standard date format reads every date in this file. Pick one or enter a custom pattern.");
     }

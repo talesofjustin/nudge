@@ -4,6 +4,9 @@ import type { SavedColumnMapping } from "@/lib/supabase/database.types";
 import {
   applySign,
   checkDateColumn,
+  detectAmountColumn,
+  detectForeignCurrency,
+  describeDateFormat,
   detectAmountFormat,
   detectDateFormat,
   extractTimeOfDay,
@@ -54,13 +57,19 @@ test("each format is detected from a column of its own dates", () => {
     const second = { "DD-MM-YYYY": "31-12-2026", "DD/MM/YYYY": "31/12/2026", "DD.MM.YYYY": "31.12.2026", "MM/DD/YYYY": "12/31/2026", "YYYY-MM-DD": "2026-12-31", "YYYY/MM/DD": "2026/12/31", YYYYMMDD: "20261231", "DD-MM-YY": "31-12-26" }[row.pattern]!;
     const d = detectDateFormat([row.cell, second]);
     assert.equal(d.status, "detected", row.pattern);
-    assert.equal(d.status === "detected" && d.pattern, row.pattern);
+    assert.equal(d.status === "detected" && d.pattern, LEGACY_TO_ORDER[row.pattern], row.pattern);
   }
 });
 
-test("single-digit day/month need D-M-YYYY", () => {
+const LEGACY_TO_ORDER: Record<string, string> = {
+  "DD-MM-YYYY": "DMY", "DD/MM/YYYY": "DMY", "DD.MM.YYYY": "DMY", "MM/DD/YYYY": "MDY",
+  "YYYY-MM-DD": "YMD", "YYYY/MM/DD": "YMD", YYYYMMDD: "YMD", "DD-MM-YY": "DMY", "D-M-YYYY": "DMY",
+};
+
+test("single-digit day/month are read like padded ones", () => {
   const d = detectDateFormat(["4-1-2026", "24-11-2026"]);
-  assert.deepEqual(d, { status: "detected", pattern: "D-M-YYYY", basis: "unique" });
+  assert.equal(d.status === "detected" && d.pattern, "DMY");
+  assert.equal(d.status === "detected" && d.basis, "unique");
 });
 
 // ---- Dates: detection by whole column ----------------------------------
@@ -69,28 +78,28 @@ test("the same cell reads differently depending on the file", () => {
   assert.equal(detectDateFormat(["05-11-2026", "24-11-2026"]).status, "detected");
   const a = detectDateFormat(["05/11/2026", "24/11/2026"]);
   const b = detectDateFormat(["05/11/2026", "11/24/2026"]);
-  assert.equal(a.status === "detected" && a.pattern, "DD/MM/YYYY");
-  assert.equal(b.status === "detected" && b.pattern, "MM/DD/YYYY");
+  assert.equal(a.status === "detected" && a.pattern, "DMY");
+  assert.equal(b.status === "detected" && b.pattern, "MDY");
 });
 
 test("ambiguous: every day is 12 or lower and order doesn't settle it", () => {
   const d = detectDateFormat(["03/04/2026", "05/04/2026", "07/05/2026"]);
   assert.equal(d.status, "ambiguous");
-  assert.deepEqual(d.status === "ambiguous" && d.candidates, ["DD/MM/YYYY", "MM/DD/YYYY"]);
+  assert.deepEqual(d.status === "ambiguous" && d.candidates, ["DMY", "MDY"]);
 });
 
 test("monotonic order disambiguates (ascending)", () => {
   const dmy = detectDateFormat(["05/01/2026", "10/01/2026", "02/02/2026"]);
-  assert.deepEqual(dmy, { status: "detected", pattern: "DD/MM/YYYY", basis: "order" });
+  assert.ok(dmy.status === "detected" && dmy.pattern === "DMY" && dmy.basis === "order");
   const mdy = detectDateFormat(["01/05/2026", "01/10/2026", "02/02/2026"]);
-  assert.deepEqual(mdy, { status: "detected", pattern: "MM/DD/YYYY", basis: "order" });
+  assert.ok(mdy.status === "detected" && mdy.pattern === "MDY" && mdy.basis === "order");
 });
 
 test("monotonic order disambiguates (descending)", () => {
   const dmy = detectDateFormat(["02/02/2026", "10/01/2026", "05/01/2026"]);
-  assert.deepEqual(dmy, { status: "detected", pattern: "DD/MM/YYYY", basis: "order" });
+  assert.ok(dmy.status === "detected" && dmy.pattern === "DMY" && dmy.basis === "order");
   const mdy = detectDateFormat(["02/02/2026", "01/10/2026", "01/05/2026"]);
-  assert.deepEqual(mdy, { status: "detected", pattern: "MM/DD/YYYY", basis: "order" });
+  assert.ok(mdy.status === "detected" && mdy.pattern === "MDY" && mdy.basis === "order");
 });
 
 test("a single or repeated ambiguous date is not guessed", () => {
@@ -130,14 +139,14 @@ test("empty values are ignored by detection and rejected by parsing", () => {
 test("none: reports the closest format as a starting point", () => {
   const d = detectDateFormat(["24-11-2026", "24-11-2026", "garbage"]);
   assert.equal(d.status, "none");
-  assert.equal(d.status === "none" && d.bestFit?.pattern, "DD-MM-YYYY");
+  assert.equal(d.status === "none" && d.bestFit?.pattern, "DMY");
 });
 
 test("checkDateColumn lists the rows a pattern doesn't read", () => {
-  const c = checkDateColumn(["24-11-2026", "24/11/2026", "", "25-11-2026"], "DD-MM-YYYY");
+  const c = checkDateColumn(["24-11-2026", "2026-11-24", "", "25-11-2026"], "DD-MM-YYYY");
   assert.equal(c.total, 3);
   assert.equal(c.matched, 2);
-  assert.deepEqual(c.failures, [{ index: 1, value: "24/11/2026", reason: "format" }]);
+  assert.deepEqual(c.failures, [{ index: 1, value: "2026-11-24", reason: "format" }]);
 });
 
 // ---- Dates: custom patterns --------------------------------------------
@@ -321,7 +330,7 @@ test("a saved format that fits the file is used without asking (even if all days
     saved: SAVED,
   });
   assert.deepEqual(r.problems, []);
-  assert.equal(r.settings.dateFormat, "DD/MM/YYYY");
+  assert.equal(r.settings.dateFormat, "DMY"); // a pattern saved earlier keeps working
 });
 
 test("a saved format that doesn't fit sends the user to the mapping step with a reason", () => {
@@ -332,9 +341,9 @@ test("a saved format that doesn't fit sends the user to the mapping step with a 
     saved: SAVED,
   });
   assert.equal(r.problems.length, 1);
-  assert.match(r.problems[0], /saved date format \(DD\/MM\/YYYY\) doesn't fit/);
+  assert.match(r.problems[0], /saved date format \(Day\/Month\/Year\) doesn't fit/);
   // detection still proposes the right format
-  assert.equal(r.settings.dateFormat, "YYYY-MM-DD");
+  assert.equal(r.settings.dateFormat, "YMD");
 });
 
 test("ambiguous dates with nothing saved: format stays undecided and the file asks", () => {
@@ -356,7 +365,7 @@ test("ambiguous amounts ask; mappings saved before thousands separators still wo
   const legacy: SavedColumnMapping = { ...SAVED, thousandsSeparator: undefined, dateFormat: undefined };
   const ok = resolveParseSettings({ dateValues: ["24/11/2026", "25/11/2026"], amountValues: ["1.500,00"], signValues: null, saved: legacy });
   assert.deepEqual(ok.problems, []);
-  assert.equal(ok.settings.dateFormat, "DD/MM/YYYY");
+  assert.equal(ok.settings.dateFormat, "DMY");
 });
 
 test("a saved debit/credit value missing from the file is reported", () => {
@@ -383,4 +392,168 @@ test("date range line and warnings", () => {
   assert.match(long!.warnings.join(" "), /span 6\.0 years/);
 
   assert.equal(summarizeDateRange([], "2026-12-07"), null);
+});
+
+// ---- Dates: roles drawn from the values ---------------------------------
+
+type Expect =
+  | { status: "detected"; pattern: string; iso: string[]; whyIncludes?: string }
+  | { status: "ambiguous"; candidates: string[] }
+  | { status: "none" };
+
+const ROLE_TABLE: { name: string; values: string[]; expect: Expect }[] = [
+  {
+    name: "month first, unpadded (5/1, 5/31, 6/1)",
+    values: ["5/1/2026", "5/31/2026", "6/1/2026"],
+    expect: { status: "detected", pattern: "MDY", iso: ["2026-05-01", "2026-05-31", "2026-06-01"], whyIncludes: "second number goes up to 31" },
+  },
+  {
+    name: "day first, unpadded (31-5-2026)",
+    values: ["31-5-2026", "1-6-2026"],
+    expect: { status: "detected", pattern: "DMY", iso: ["2026-05-31", "2026-06-01"], whyIncludes: "first number goes up to 31" },
+  },
+  {
+    name: "ISO 2026-05-31",
+    values: ["2026-05-31", "2026-06-01"],
+    expect: { status: "detected", pattern: "YMD", iso: ["2026-05-31", "2026-06-01"], whyIncludes: "four digits" },
+  },
+  {
+    name: "compact 20260531",
+    values: ["20260531", "20260601"],
+    expect: { status: "detected", pattern: "YMD", iso: ["2026-05-31", "2026-06-01"] },
+  },
+  {
+    name: "two-digit year with dots (31.05.26)",
+    values: ["31.05.26", "01.06.26"],
+    expect: { status: "detected", pattern: "DMY", iso: ["2026-05-31", "2026-06-01"] },
+  },
+  {
+    name: "ambiguous 03/04/2026 only",
+    values: ["03/04/2026"],
+    expect: { status: "ambiguous", candidates: ["DMY", "MDY"] },
+  },
+  {
+    name: "mixed padded and unpadded in one file",
+    values: ["05/01/2026", "5/31/2026", "06/1/2026", "6/01/2026"],
+    expect: { status: "detected", pattern: "MDY", iso: ["2026-05-01", "2026-05-31", "2026-06-01", "2026-06-01"] },
+  },
+  {
+    name: "invalid 31/02/2026 leaves no reading",
+    values: ["31/02/2026"],
+    expect: { status: "none" },
+  },
+  {
+    name: "a space as separator and a time",
+    values: ["31 05 2026 14:30", "1 6 2026 09:05"],
+    expect: { status: "detected", pattern: "DMY", iso: ["2026-05-31", "2026-06-01"] },
+  },
+];
+
+for (const row of ROLE_TABLE) {
+  test(`date roles: ${row.name}`, () => {
+    const d = detectDateFormat(row.values);
+    assert.equal(d.status, row.expect.status);
+    if (row.expect.status === "detected" && d.status === "detected") {
+      assert.equal(d.pattern, row.expect.pattern);
+      assert.deepEqual(
+        row.values.map((v) => {
+          const p = parseDateCell(v, d.pattern);
+          return p.ok ? p.iso.slice(0, 10) : p.reason;
+        }),
+        row.expect.iso,
+      );
+      if (row.expect.whyIncludes) assert.match(d.why, new RegExp(row.expect.whyIncludes));
+    }
+    if (row.expect.status === "ambiguous" && d.status === "ambiguous") {
+      assert.deepEqual(d.candidates, row.expect.candidates);
+    }
+  });
+}
+
+test("padding never matters: 5/1/2026 and 05/01/2026 are the same reading", () => {
+  for (const f of ["DMY", "MDY"]) {
+    assert.deepEqual(parseDateCell("5/1/2026", f), parseDateCell("05/01/2026", f));
+  }
+});
+
+test("a part that is ever above 31 or 12 is placed by elimination", () => {
+  // 5/13/2026: 13 cannot be a month -> second part is the day
+  assert.equal(detectDateFormat(["5/13/2026"]).status === "detected", true);
+  // 2-digit year first only when a number above 31 proves it
+  const d = detectDateFormat(["99-05-31", "98-06-01"]);
+  assert.ok(d.status === "detected" && d.pattern === "YMD");
+});
+
+test("custom patterns read 1 or 2 digits for D/DD and M/MM", () => {
+  for (const pattern of ["DD-MM-YYYY", "D-M-YYYY", "D-MM-YYYY", "DD-M-YYYY"]) {
+    assert.equal(ymd(parseDateCell("5-1-2026", pattern)), "2026-01-05", pattern);
+    assert.equal(ymd(parseDateCell("05-01-2026", pattern)), "2026-01-05", pattern);
+  }
+  assert.equal(ymd(parseDateCell("2026.5.31 14:30", "YYYY.M.D HH:mm")), "2026-05-31");
+  assert.equal(validateDatePattern("DMY"), null);
+});
+
+test("saved formats keep working: old patterns map to the order they read", () => {
+  for (const [saved, label] of [["DD-MM-YYYY", "Day/Month/Year"], ["MM/DD/YYYY", "Month/Day/Year"], ["YYYYMMDD", "Year/Month/Day"]]) {
+    assert.equal(describeDateFormat(saved), label);
+  }
+  assert.equal(ymd(parseDateCell("5/31/2026", "MM/DD/YYYY")), "2026-05-31"); // was rejected as unpadded
+});
+
+// ---- Amount column auto-detection ---------------------------------------
+
+const HEADERS = ["Datum", "Naam", "Omschrijving", "Transactiereferentie", "Bruto", "Netto", "Valuta"];
+const mk = (n: number, over: Partial<Record<string, string>> = {}): Record<string, string> => ({
+  Datum: `${(n % 28) + 1}/1/2026`,
+  Naam: `Shop ${n}`,
+  Omschrijving: "Betaling",
+  Transactiereferentie: String(100000000 + n),
+  Bruto: `${(n + 1) * 3},50`,
+  Netto: `${(n + 1) * 3 - 1},20`,
+  Valuta: "EUR",
+  ...over,
+});
+
+test("amount column: Bruto and Netto present -> gross, with a note about net", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => mk(i));
+  const found = detectAmountColumn(HEADERS, rows, ["Datum", "Transactiereferentie"]);
+  assert.equal(found?.column, "Bruto");
+  assert.match(found?.note ?? "", /Netto/);
+});
+
+test("amount column: a Bedrag column wins and needs no note", () => {
+  const headers = ["Datum", "Bedrag", "Saldo"];
+  const rows = Array.from({ length: 10 }, (_, i) => ({ Datum: "1/1/2026", Bedrag: `${i + 1},00`, Saldo: `${100 + i},00` }));
+  const found = detectAmountColumn(headers, rows, ["Datum"]);
+  assert.deepEqual(found, { column: "Bedrag", note: null });
+});
+
+test("amount column: a file with no numeric column finds nothing", () => {
+  const headers = ["Datum", "Naam", "Omschrijving", "Transactiereferentie"];
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    Datum: "5/1/2026",
+    Naam: `Shop ${i}`,
+    Omschrijving: "iets",
+    Transactiereferentie: `REF-${i}`,
+  }));
+  assert.equal(detectAmountColumn(headers, rows), null);
+});
+
+test("amount column: dates, ids and mostly-empty columns are not amounts", () => {
+  const headers = ["Compact", "Id", "Sparse", "Waarde"];
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    Compact: `202605${String((i % 28) + 1).padStart(2, "0")}`,
+    Id: String(900000 + i),
+    Sparse: i === 0 ? "5,00" : "",
+    Waarde: `${i + 1},00`,
+  }));
+  assert.equal(detectAmountColumn(headers, rows)?.column, "Waarde");
+});
+
+test("currency warning counts rows that are not EUR", () => {
+  const rows = [mk(0), mk(1, { Valuta: "USD" }), mk(2, { Valuta: "usd" }), mk(3, { Valuta: "GBP" }), mk(4, { Valuta: "" })];
+  const w = detectForeignCurrency(HEADERS, rows);
+  assert.deepEqual(w && { other: w.other, total: w.total, currencies: w.currencies }, { other: 3, total: 5, currencies: ["USD", "GBP"] });
+  assert.equal(detectForeignCurrency(HEADERS, [mk(0), mk(1)]), null);
+  assert.equal(detectForeignCurrency(["Datum", "Bruto"], [{ Datum: "x", Bruto: "1" }]), null);
 });

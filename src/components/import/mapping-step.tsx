@@ -12,8 +12,11 @@ import {
   THOUSANDS_OPTIONS,
   checkAmountColumn,
   checkDateColumn,
+  describeDateFormat,
   detectAmountFormat,
   detectDateFormat,
+  detectForeignCurrency,
+  normalizeDateFormat,
   distinctSignValues,
   guessExpenseValue,
   parseDateCell,
@@ -52,13 +55,15 @@ type Props = {
 function longDate(iso: string): string {
   const d = new Date(0);
   d.setUTCFullYear(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)));
-  const date = d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  // Always day-month-name-year: a preview that is itself ambiguous proves nothing.
+  const date = d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   return iso.slice(11, 19) === "00:00:00" ? date : `${date} ${iso.slice(11, 16)}`;
 }
 
 function dateSelectionFor(format: string | null): { sel: string; custom: string } {
   if (!format) return { sel: "", custom: "" };
-  return DATE_FORMAT_CANDIDATES.some((c) => c.pattern === format) ? { sel: format, custom: "" } : { sel: CUSTOM, custom: format };
+  const f = normalizeDateFormat(format);
+  return DATE_FORMAT_CANDIDATES.some((c) => c.pattern === f) ? { sel: f, custom: "" } : { sel: CUSTOM, custom: f };
 }
 
 function Problem({ children }: { children: React.ReactNode }) {
@@ -150,12 +155,15 @@ export function MappingStep({
   const needsAmountChoice = mapping.amount !== null && amountFormat === null;
   // Until the formats are chosen every row "fails" only because nothing can
   // be read yet — that's a pending question, not a list of rejects.
-  const awaitingFormats = needsDateChoice || needsAmountChoice;
+  const missingColumns = mapping.date === null || mapping.amount === null;
+  const awaitingFormats = needsDateChoice || needsAmountChoice || missingColumns;
   const rejectsBlock = !awaitingFormats && rejected.length > 0 && !acceptRejects;
   const canConfirm =
     mapping.date !== null && mapping.amount !== null && !needsDateChoice && !needsAmountChoice && validRows.length > 0 && !rejectsBlock;
 
   const blockers: string[] = [];
+  if (mapping.date === null) blockers.push("choose the date column");
+  if (mapping.amount === null) blockers.push("choose the amount column");
   if (needsDateChoice) blockers.push("choose the date format");
   if (needsAmountChoice) blockers.push("choose the number format");
   if (rejectsBlock) blockers.push("fix the rejected rows or tick “continue without them”");
@@ -165,11 +173,19 @@ export function MappingStep({
       ? dateDetection.candidates
           .map((c) => {
             const p = parseDateCell(dateDetection.example!, c);
-            return p.ok ? `${longDate(p.iso)} (${c})` : null;
+            return p.ok ? `${longDate(p.iso)} (${describeDateFormat(c)})` : null;
           })
           .filter(Boolean)
           .join(" or ")
       : null;
+
+  // "5/31/2026 → 31 May 2026": the detected reading applied to the value that shows it.
+  const detectedExample = (() => {
+    if (dateDetection.status !== "detected" || !dateDetection.example) return null;
+    const p = parseDateCell(dateDetection.example, dateDetection.pattern);
+    return p.ok ? `${dateDetection.example} → ${longDate(p.iso)}` : null;
+  })();
+  const currencyWarning = useMemo(() => detectForeignCurrency(headers, rows), [headers, rows]);
 
   return (
     <Card className="flex flex-col gap-6">
@@ -204,6 +220,24 @@ export function MappingStep({
         ))}
       </div>
 
+      {(mapping.date === null || mapping.amount === null) && (
+        <p className="rounded-xl border border-border bg-canvas px-4 py-3 text-[13px] text-foreground" role="status">
+          {mapping.amount === null && mapping.date === null
+            ? "No date or amount column could be found automatically. Choose them above."
+            : mapping.amount === null
+              ? "No column in this file looks like an amount (a column where nearly every row is a number). Choose the amount column above."
+              : "No date column could be found automatically. Choose it above."}
+        </p>
+      )}
+
+      {currencyWarning && (
+        <p className="rounded-xl border border-amber bg-surface px-4 py-3 text-[13px] text-foreground" role="alert">
+          <span className="font-medium">Not all amounts are in EUR.</span> {currencyWarning.other} of{" "}
+          {currencyWarning.total} rows have a different currency in “{currencyWarning.column}” (
+          {currencyWarning.currencies.join(", ")}). Amounts are imported as they are and are not converted.
+        </p>
+      )}
+
       {/* Date format */}
       <div className="flex flex-col gap-3 rounded-2xl border border-border bg-canvas p-4">
         <div className="grid gap-4 sm:grid-cols-2">
@@ -218,7 +252,7 @@ export function MappingStep({
           >
             {DATE_FORMAT_CANDIDATES.map((c) => (
               <SelectItem key={c.pattern} value={c.pattern}>
-                {c.pattern}
+                {c.label}
               </SelectItem>
             ))}
             <SelectItem value={CUSTOM}>Custom format…</SelectItem>
@@ -238,17 +272,20 @@ export function MappingStep({
 
         {dateSel === CUSTOM && (
           <p className="text-[12px] text-muted">
-            Tokens: DD (or D) day · MM (or M) month · YYYY or YY year · HH hours · mm minutes · ss seconds. Anything
-            else is matched literally, e.g. DD-MM-YYYY or YYYYMMDD HH:mm.
+            Tokens: DD or D day · MM or M month (both read 1 or 2 digits) · YYYY or YY year · HH hours · mm minutes ·
+            ss seconds. Anything else is matched literally, e.g. DD-MM-YYYY or YYYYMMDD HH:mm.
           </p>
         )}
         {customError && <Problem>{customError}</Problem>}
 
         {mapping.date && dateDetection.status === "detected" && dateSel === dateDetection.pattern && (
           <p className="text-[12px] text-muted">
-            {dateDetection.basis === "order"
-              ? `Detected ${dateDetection.pattern}: day-first and month-first both fit every date, and only this one keeps the rows in date order.`
-              : `Detected ${dateDetection.pattern}: it reads every date in the file.`}
+            <span className="font-medium text-foreground">
+              {describeDateFormat(dateDetection.pattern)}
+              {detectedExample ? ` (${detectedExample})` : ""}
+            </span>
+            {" — detected from the values: "}
+            {dateDetection.why}.
           </p>
         )}
         {mapping.date && dateDetection.status === "ambiguous" && dateSel === "" && (
@@ -264,14 +301,15 @@ export function MappingStep({
           <Problem>
             No standard format reads every date in this file
             {dateDetection.bestFit
-              ? ` (closest: ${dateDetection.bestFit.pattern}, ${dateDetection.bestFit.matched} of ${dateDetection.bestFit.total})`
+              ? ` (closest: ${describeDateFormat(dateDetection.bestFit.pattern)}, ${dateDetection.bestFit.matched} of ${dateDetection.bestFit.total})`
               : ""}
             . Pick a format or enter a custom pattern.
           </Problem>
         )}
         {dateCheck && dateCheck.failures.length > 0 && (
           <Problem>
-            {dateCheck.failures.length} of {dateCheck.total} dates do not match {dateFormat}, for example{" "}
+            {dateCheck.failures.length} of {dateCheck.total} dates do not match {describeDateFormat(dateFormat!)}, for
+            example{" "}
             {dateCheck.failures
               .slice(0, 3)
               .map((f) => `“${f.value}” (row ${f.index + 1})`)
