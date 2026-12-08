@@ -6,6 +6,7 @@ import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { CheckIcon } from "@/components/icons/dashboard-icons";
 import { TransactionsToolbar } from "@/components/transactions/transactions-toolbar";
 import { isSuggestion } from "@/lib/suggestion";
+import { unionIds } from "@/lib/union-ids";
 import { ApplyRulesAction } from "@/components/transactions/apply-rules-action";
 import { ContextStrip } from "@/components/transactions/context-strip";
 import { TransactionRow } from "@/components/transactions/transaction-row";
@@ -510,30 +511,44 @@ export function TransactionsView({
     const iban = row?.counterpartyIban ?? null;
     await setRecipientCategoryRule(recipient, categoryId, iban);
     const res = await applyRuleForRecipient(recipient, iban, categoryId, sourceId);
-    if (res.changes.length === 0) return;
-    applyCategoryChanges(res.changes);
+
+    // A row that already has a book remembers it with the category: the book
+    // rule is stored too and fills the recipient's other rows that have no
+    // book yet (never one set by hand, never a transfer). One toast, one Undo.
+    let book: { bookId: string; ids: string[] } | undefined;
+    if (row?.bookId && showBookFeature && !row.isTransfer) {
+      await setRecipientBookRule(recipient, row.bookId, iban);
+      const bookRes = await applyBookToUnassignedForRecipient(recipient, iban, row.bookId, sourceId);
+      if (bookRes.success && bookRes.ids.length > 0) book = { bookId: row.bookId, ids: bookRes.ids };
+    }
+    if (res.changes.length === 0 && !book) return;
+    applyCategoryChanges(res.changes, book);
   }
 
-  function applyCategoryChanges(changes: AppliedChange[]) {
+  function applyCategoryChanges(changes: AppliedChange[], book?: { bookId: string; ids: string[] }) {
     const byId = new Map(changes.map((c) => [c.id, c]));
-    const ids = changes.map((c) => c.id);
+    const bookIds = new Set(book?.ids ?? []);
+    const ids = unionIds(changes.map((c) => c.id), Array.from(bookIds));
     keepVisible(ids);
     setRows((prev) =>
       prev.map((r) => {
         const c = byId.get(r.id);
-        return c ? { ...r, categoryId: c.categoryId, categorySource: "auto" as const, reviewedAt: null } : r;
+        const withCategory = c ? { ...r, categoryId: c.categoryId, categorySource: "auto" as const, reviewedAt: null } : r;
+        return book && bookIds.has(r.id) ? { ...withCategory, bookId: book.bookId } : withCategory;
       }),
     );
     showToast(ids, `Applied to ${ids.length} transaction${ids.length === 1 ? "" : "s"}`, () => {
       setRows((prev) =>
         prev.map((r) => {
           const c = byId.get(r.id);
-          return c
+          const restored = c
             ? { ...r, categoryId: c.previous.categoryId, categorySource: c.previous.categorySource, reviewedAt: c.previous.reviewedAt }
             : r;
+          return bookIds.has(r.id) ? { ...restored, bookId: null } : restored;
         }),
       );
-      void restoreCategoryChanges(changes);
+      if (changes.length > 0) void restoreCategoryChanges(changes);
+      if (book) void setTransactionsBook(book.ids, null);
     });
   }
 
