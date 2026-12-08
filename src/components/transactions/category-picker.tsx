@@ -36,6 +36,7 @@ export function CategoryPicker({
   onUpdateCategory,
   emptyLabel,
   unreviewed = false,
+  countOthers,
 }: {
   categories: CategoryInfo[];
   value: string | null;
@@ -48,10 +49,14 @@ export function CategoryPicker({
   ) => Promise<void>;
   emptyLabel?: string;
   unreviewed?: boolean;
+  // How many OTHER transactions "Remember" will also categorise. Asked each
+  // time the picker opens; the same plan that applies them counts them.
+  countOthers?: () => Promise<number>;
 }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>({ view: "list" });
   const [remember, setRemember] = useState(false);
+  const [others, setOthers] = useState<number | null>(null);
   const [name, setName] = useState("");
   const [color, setColor] = useState(CATEGORY_COLOR_SWATCHES[0]);
   const [icon, setIcon] = useState(Object.keys(CATEGORY_ICONS)[0]);
@@ -139,6 +144,8 @@ export function CategoryPicker({
         setOpen(next);
         if (next) {
           setRemember(getStoredRemember());
+          setOthers(null);
+          if (countOthers && recipient) void countOthers().then(setOthers);
         } else {
           setMode({ view: "list" });
           resetForm();
@@ -216,7 +223,14 @@ export function CategoryPicker({
                   }}
                   className="h-3.5 w-3.5 rounded border-border accent-[var(--violet-600)]"
                 />
-                Remember for {recipient}
+                <span className="flex min-w-0 flex-col">
+                  <span>Remember for {recipient}</span>
+                  {countOthers && others !== null && others > 0 && (
+                    <span className="text-[11px] text-muted-2">
+                      Also applies to {others} other transaction{others === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </span>
               </label>
             )}
 

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { CheckIcon } from "@/components/icons/dashboard-icons";
 import { TransactionsToolbar } from "@/components/transactions/transactions-toolbar";
+import { ApplyRulesAction } from "@/components/transactions/apply-rules-action";
 import { ContextStrip } from "@/components/transactions/context-strip";
 import { TransactionRow } from "@/components/transactions/transaction-row";
 import { DuplicateReview } from "@/components/transactions/duplicate-review";
@@ -30,6 +31,11 @@ import {
   type TransactionRowData,
   type DuplicateGroup,
 } from "@/app/(app)/transactions/actions";
+import {
+  applyRuleForRecipient,
+  restoreCategoryChanges,
+  type AppliedChange,
+} from "@/app/(app)/transactions/rule-actions";
 import { saveTransactionSplits, type TransactionSplitData } from "@/app/(app)/transactions/split-actions";
 import { filtersToSearchParams, type FiltersState } from "@/lib/transaction-filters";
 import { identityKey } from "@/lib/counterparty-identity";
@@ -454,9 +460,41 @@ export function TransactionsView({
     );
   }
 
-  async function handleOfferCategoryRule(recipient: string, categoryId: string) {
-    const row = rows.find((r) => r.recipient === recipient);
-    await setRecipientCategoryRule(recipient, categoryId, row?.counterpartyIban ?? null);
+  // "Remember for [recipient]" on a category: saves the rule and applies it to
+  // the recipient's other transactions that are uncategorised or still an
+  // unconfirmed automatic category (never a manual or confirmed one, never a
+  // transfer). They get the dashed "suggested" badge; Undo puts every one
+  // back exactly as it was.
+  async function handleOfferCategoryRule(recipient: string, categoryId: string, sourceId: string) {
+    const row = rows.find((r) => r.id === sourceId);
+    const iban = row?.counterpartyIban ?? null;
+    await setRecipientCategoryRule(recipient, categoryId, iban);
+    const res = await applyRuleForRecipient(recipient, iban, categoryId, sourceId);
+    if (res.changes.length === 0) return;
+    applyCategoryChanges(res.changes);
+  }
+
+  function applyCategoryChanges(changes: AppliedChange[]) {
+    const byId = new Map(changes.map((c) => [c.id, c]));
+    const ids = changes.map((c) => c.id);
+    keepVisible(ids);
+    setRows((prev) =>
+      prev.map((r) => {
+        const c = byId.get(r.id);
+        return c ? { ...r, categoryId: c.categoryId, categorySource: "auto" as const, reviewedAt: null } : r;
+      }),
+    );
+    showToast(ids, `Applied to ${ids.length} transaction${ids.length === 1 ? "" : "s"}`, () => {
+      setRows((prev) =>
+        prev.map((r) => {
+          const c = byId.get(r.id);
+          return c
+            ? { ...r, categoryId: c.previous.categoryId, categorySource: c.previous.categorySource, reviewedAt: c.previous.reviewedAt }
+            : r;
+        }),
+      );
+      void restoreCategoryChanges(changes);
+    });
   }
 
   function handleSplitsChanged(id: string, splits: TransactionSplitData[]) {
@@ -630,6 +668,12 @@ export function TransactionsView({
           filters={filters}
           paydayAnchorDay={paydayAnchorDay}
           onChange={handleFilterChange}
+          trailing={
+            <ApplyRulesAction
+              scope={{ bookId: filters.bookId, accountId: filters.accountId }}
+              onApplied={({ changes }) => applyCategoryChanges(changes)}
+            />
+          }
         />
       </div>
 

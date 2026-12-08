@@ -11,6 +11,7 @@ import { RefreshIcon } from "@/components/icons/category-icons";
 import { ChevronRightIcon, SplitIcon, TransferIcon, TrashIcon } from "@/components/icons/dashboard-icons";
 import { parseRawDescription } from "@/lib/parse-raw-description";
 import { countUnassignedBooksForRecipient, type TransactionRowData } from "@/app/(app)/transactions/actions";
+import { countRuleTargets } from "@/app/(app)/transactions/rule-actions";
 import type { TransactionSplitData } from "@/app/(app)/transactions/split-actions";
 
 // Must match the actual number of <th>/<td> cells rendered per row in
@@ -117,7 +118,7 @@ export function TransactionRow({
     updates: { name: string; color: string; icon: string; kind: "spending" | "saving" },
   ) => Promise<void>;
   onOfferBookRule: (recipient: string, bookId: string, sourceId: string) => void;
-  onOfferCategoryRule: (recipient: string, categoryId: string) => void;
+  onOfferCategoryRule: (recipient: string, categoryId: string, sourceId: string) => void;
   onSplitsChanged: (id: string, splits: TransactionSplitData[]) => void;
   onToggleTransfer: (recipient: string, markAsTransfer: boolean) => void;
 }) {
@@ -161,7 +162,7 @@ export function TransactionRow({
     });
 
     if (categoryId && row.recipient && remember) {
-      onOfferCategoryRule(row.recipient, categoryId);
+      onOfferCategoryRule(row.recipient, categoryId, row.id);
     }
   }
 
@@ -288,6 +289,9 @@ export function TransactionRow({
                   onCreateCategory={onCreateCategory}
                   onUpdateCategory={onUpdateCategory}
                   unreviewed={isUnreviewedAuto}
+                  countOthers={
+                    row.recipient ? () => countRuleTargets(row.recipient!, row.counterpartyIban, row.id) : undefined
+                  }
                 />
               </div>
             </div>

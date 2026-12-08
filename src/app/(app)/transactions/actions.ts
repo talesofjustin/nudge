@@ -656,29 +656,6 @@ export async function deleteRecipientCategoryRule(
   return { success: !error };
 }
 
-export async function applyCategoryRuleToExisting(
-  recipient: string,
-  categoryId: string,
-  counterpartyIban: string | null = null,
-): Promise<{ success: boolean; count: number }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { success: false, count: 0 };
-
-  let query = supabase
-    .from("transactions")
-    .update({ category_id: categoryId, category_source: "manual", reviewed_at: new Date().toISOString() })
-    .eq("user_id", user.id);
-  query = counterpartyIban
-    ? query.eq("counterparty_iban", normalizeIban(counterpartyIban))
-    : query.ilike("recipient", recipient);
-  const { data, error } = await query.select("id");
-
-  return { success: !error, count: data?.length ?? 0 };
-}
-
 // Backs the recipient field of Settings → Rules' manual "+ Add rule" form —
 // a plain <datalist> of recipients the user has actually transacted with,
 // so picking one is possible without requiring it (a rule for a recipient

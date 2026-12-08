@@ -69,6 +69,7 @@ export function TransactionsToolbar({
   filters,
   paydayAnchorDay,
   onChange,
+  trailing,
 }: {
   accounts: { id: string; name: string }[];
   books: { id: string; name: string }[];
@@ -76,6 +77,8 @@ export function TransactionsToolbar({
   filters: FiltersState;
   paydayAnchorDay: number | null;
   onChange: (patch: Partial<FiltersState>) => void;
+  // Quiet actions that belong to the view rather than a filter (right-aligned).
+  trailing?: ReactNode;
 }) {
   const bookName = filters.bookId ? books.find((b) => b.id === filters.bookId)?.name : null;
   const accountName = filters.accountId
@@ -225,6 +228,7 @@ export function TransactionsToolbar({
           </SecondaryFilterChip>
         </>
       )}
+      {trailing && <div className="ml-auto flex items-center gap-1.5">{trailing}</div>}
     </div>
   );
 }

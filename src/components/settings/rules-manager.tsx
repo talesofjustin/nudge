@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,8 @@ import {
   getAllRules,
   type UnifiedRule,
 } from "@/app/(app)/transactions/actions";
+import { applyRuleForRecipient, restoreCategoryChanges, type AppliedChange } from "@/app/(app)/transactions/rule-actions";
+import { ApplyRulesAction } from "@/components/transactions/apply-rules-action";
 
 type RuleKind = "transfer" | "book" | "category";
 
@@ -42,6 +44,31 @@ export function RulesManager({
 }) {
   const [rules, setRules] = useState(initialRules);
   const [adding, setAdding] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; changes: AppliedChange[] } | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // "Applied to N transactions" with Undo, after a category rule was saved or
+  // the apply action ran. Undo puts every row back exactly as it was.
+  function showApplied(changes: AppliedChange[]) {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    if (changes.length === 0) return setNotice(null);
+    setNotice({ text: `Applied to ${changes.length} transaction${changes.length === 1 ? "" : "s"}`, changes });
+    noticeTimer.current = setTimeout(() => setNotice(null), 8000);
+  }
+
+  // Saving or editing a category rule applies it to the recipient's other
+  // uncategorised / unconfirmed-automatic transactions straight away.
+  async function applyAfterSave(recipient: string, iban: string | null, categoryId: string) {
+    const res = await applyRuleForRecipient(recipient, iban, categoryId, null);
+    showApplied(res.changes);
+  }
+
+  async function undoApplied() {
+    if (!notice) return;
+    const { changes } = notice;
+    setNotice(null);
+    await restoreCategoryChanges(changes);
+  }
 
   // Progressive disclosure: book rules aren't a concept to show or create
   // once there's only one book, even if a stale row exists from before.
@@ -77,11 +104,27 @@ export function RulesManager({
           </p>
         </div>
         {!adding && (
-          <Button type="button" variant="secondary" size="sm" className="shrink-0" onClick={() => setAdding(true)}>
-            + Add rule
-          </Button>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            <ApplyRulesAction
+              variant="button"
+              scope={{ bookId: null, accountId: null }}
+              onApplied={({ changes }) => showApplied(changes)}
+            />
+            <Button type="button" variant="secondary" size="sm" className="shrink-0" onClick={() => setAdding(true)}>
+              + Add rule
+            </Button>
+          </div>
         )}
       </div>
+
+      {notice && (
+        <p className="flex items-center justify-between gap-3 rounded-xl border border-border bg-canvas px-4 py-2.5 text-[13px] text-foreground" role="status">
+          <span>{notice.text}</span>
+          <button type="button" onClick={undoApplied} className="font-medium text-violet-600 hover:underline">
+            Undo
+          </button>
+        </p>
+      )}
 
       {adding && (
         <AddRuleForm
@@ -90,6 +133,7 @@ export function RulesManager({
           recipients={recipients}
           showBookFeature={showBookFeature}
           onAdded={handleAdded}
+          onCategoryRuleSaved={applyAfterSave}
           onCancel={() => setAdding(false)}
         />
       )}
@@ -109,6 +153,7 @@ export function RulesManager({
               categories={categories}
               onDeleted={() => handleDeleted(rule.id)}
               onTargetChanged={(targetId) => handleTargetChanged(rule.id, targetId)}
+              onCategoryRuleSaved={applyAfterSave}
             />
           ))}
         </div>
@@ -123,6 +168,7 @@ function AddRuleForm({
   recipients,
   showBookFeature,
   onAdded,
+  onCategoryRuleSaved,
   onCancel,
 }: {
   books: BookInfo[];
@@ -130,6 +176,7 @@ function AddRuleForm({
   recipients: string[];
   showBookFeature: boolean;
   onAdded: () => void;
+  onCategoryRuleSaved: (recipient: string, iban: string | null, categoryId: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const [recipient, setRecipient] = useState("");
@@ -163,6 +210,7 @@ function AddRuleForm({
       setError("Could not save this rule.");
       return;
     }
+    if (kind === "category" && categoryId) await onCategoryRuleSaved(name, null, categoryId);
     onAdded();
   }
 
@@ -256,12 +304,14 @@ function RuleRow({
   categories,
   onDeleted,
   onTargetChanged,
+  onCategoryRuleSaved,
 }: {
   rule: UnifiedRule;
   books: BookInfo[];
   categories: CategoryInfo[];
   onDeleted: () => void;
   onTargetChanged: (targetId: string) => void;
+  onCategoryRuleSaved: (recipient: string, iban: string | null, categoryId: string) => Promise<void>;
 }) {
   async function handleDelete() {
     if (rule.kind === "transfer") await unflagKnownRecipient(rule.recipient, rule.counterpartyIban);
@@ -298,6 +348,7 @@ function RuleRow({
             onChange={async (categoryId) => {
               onTargetChanged(categoryId);
               await setRecipientCategoryRule(rule.recipient, categoryId, rule.counterpartyIban);
+              await onCategoryRuleSaved(rule.recipient, rule.counterpartyIban, categoryId);
             }}
           />
         )}
