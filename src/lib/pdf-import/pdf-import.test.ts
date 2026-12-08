@@ -123,7 +123,7 @@ test("older layout: no totals, still parsed; linked IBAN from Rekeningnummer", (
 test("occurred_at is the Transactiedatum when present, else the booking date", () => {
   const s = ok(newer());
   const byName = (n: string) => s.rows.find((r) => r.recipient === n)!;
-  assert.equal(byName("SHOP *ONLINE 12345").date.slice(0, 10), "2026-11-05");
+  assert.equal(byName("SHOP").date.slice(0, 10), "2026-11-05");
   assert.equal(byName("AFLOSSING").date.slice(0, 10), "2026-11-05"); // no Transactiedatum: booking date
   assert.match(byName("KAARTBIJDRAGE").rawDescription!, /Geboekt op: 10-11-2026/);
 });
@@ -131,7 +131,7 @@ test("occurred_at is the Transactiedatum when present, else the booking date", (
 test("signs, descriptions with * . and spaces, types", () => {
   const s = ok(newer());
   const amounts = Object.fromEntries(s.rows.map((r) => [r.recipient, r.amount]));
-  assert.equal(amounts["SHOP *ONLINE 12345"], -10);
+  assert.equal(amounts["SHOP"], -10);
   assert.equal(amounts["CORRECTIE Tenerife"], 2);
   assert.equal(amounts["KAARTBIJDRAGE"], -8);
   assert.equal(amounts["AFLOSSING"], 5);
@@ -151,6 +151,29 @@ test("foreign lines get the amount and rate as note; domestic lines stay empty",
   assert.equal(s.rows.find((r) => r.recipient === "FOREIGN STORE.COM LONDON")!.description, "22,00 USD · koers 0,91458");
   assert.equal(s.rows.find((r) => r.recipient === "COFFEE")!.description, null);
   assert.equal(s.rows.find((r) => r.recipient === "AFLOSSING")!.description, null);
+});
+
+test("a reference in the name is cleaned; the original stays in the note and the duplicate identity is unchanged", () => {
+  const s = ok(newer());
+  const row = s.rows.find((r) => r.recipient === "SHOP")!;
+  assert.equal(row.originalRecipient, "SHOP *ONLINE 12345");
+  assert.equal(row.description, "SHOP *ONLINE 12345");
+  assert.match(row.bankReference!, /name=shop \*online 12345\|/);
+});
+
+test("re-import: a row stored before cleaning, one stored after, both match the new file", () => {
+  const s = ok(newer());
+  const row = s.rows.find((r) => r.recipient === "SHOP")!;
+  const entry = (recipient: string): ExistingEntry => ({
+    occurredAt: row.date,
+    hasPreciseTime: row.hasPreciseTime,
+    amount: row.amount,
+    recipient,
+    counterpartyIban: null,
+    bankReference: row.bankReference,
+  });
+  assert.deepEqual(markDuplicates([row], [entry("SHOP *ONLINE 12345")]), [true]);
+  assert.deepEqual(markDuplicates([row], [entry("SHOP")]), [true]);
 });
 
 test("AFLOSSING Incasso carries the linked IBAN; Correctie is NOT assumed to be a transfer", () => {

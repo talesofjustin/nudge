@@ -1,6 +1,6 @@
 import { normalizeIban } from "@/lib/counterparty-identity";
 import type { ImportRow, RejectedRow } from "@/lib/import-matching";
-import { parseAmountCell, parseDateCell, type AmountFormat } from "@/lib/import-parsing";
+import { cleanRecipientName, parseAmountCell, parseDateCell, type AmountFormat } from "@/lib/import-parsing";
 import type { LayoutParseResult, ParsedStatement, PdfLayout, StatementPages, TotalsCheck } from "../types";
 
 // ING Creditcard statements, both header variants ("Afschrift ING Creditcard
@@ -82,19 +82,24 @@ function toRow(block: Block, linkedIban: string): ImportRow | RejectedRow {
   if (block.rate) details.push(`Koers: ${block.rate}`);
   if (block.surcharge) details.push(`Koersopslag (${block.surcharge.currency}): ${block.surcharge.amount}`);
 
+  // The monthly repayment keeps its name; everything else gets the clean one.
+  const recipient = cleanRecipientName(block.name);
+  const noteParts: string[] = [];
+  if (recipient !== block.name) noteParts.push(block.name);
+  if (block.foreign) noteParts.push(`${block.foreign.amount} ${block.foreign.currency}${block.rate ? ` · koers ${block.rate}` : ""}`);
+
   const isRepayment = block.name.trim().toUpperCase() === "AFLOSSING" && block.type === "Incasso";
 
   return {
     date: occurred.iso,
     amount: amount.value,
-    recipient: block.name,
+    recipient,
+    originalRecipient: recipient !== block.name ? block.name : null,
     // The statement has no separate description: the "Naam / Omschrijving"
-    // column is the merchant (place included) and becomes the recipient. What
-    // the lines do carry is the foreign amount and rate; that is the note,
-    // short and readable. Domestic lines have nothing more and stay empty.
-    description: block.foreign
-      ? `${block.foreign.amount} ${block.foreign.currency}${block.rate ? ` · koers ${block.rate}` : ""}`
-      : null,
+    // column is the merchant, often with a reference number and city. The
+    // recipient is the clean name; the full original text stays in the note,
+    // together with the foreign amount and rate when there are any.
+    description: noteParts.length > 0 ? noteParts.join(" · ") : null,
     // The monthly repayment comes from the linked current account; carrying
     // its IBAN lets the own-account logic treat it as a transfer.
     counterpartyIban: isRepayment ? linkedIban : null,

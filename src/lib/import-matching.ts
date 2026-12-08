@@ -1,9 +1,13 @@
 import { transactionMatchKey } from "@/lib/counterparty-identity";
+import { cleanRecipientName } from "@/lib/import-parsing/recipient";
 
 export type ImportRow = {
   date: string;
   amount: number;
   recipient: string | null;
+  // Set when `recipient` was cleaned from the text the statement printed:
+  // the original, kept in the note and used so older rules still match.
+  originalRecipient?: string | null;
   description: string | null;
   counterpartyIban: string | null;
   hasPreciseTime: boolean;
@@ -64,7 +68,10 @@ function key(row: {
     occurredAt: (row.date ?? row.occurredAt)!,
     hasPreciseTime: row.hasPreciseTime,
     amount: row.amount,
-    recipient: row.recipient,
+    // Both sides are compared by their clean name, so a row stored before
+    // names were cleaned, one stored after, and the same line in a new file
+    // all match each other.
+    recipient: row.recipient === null ? null : cleanRecipientName(row.recipient),
     counterpartyIban: row.counterpartyIban,
   });
 }

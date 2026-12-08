@@ -235,7 +235,11 @@ export async function previewImportRows(
 
   return rows.map((row, i) => {
     const key = identityKey({ recipient: row.recipient, counterpartyIban: row.counterpartyIban });
-    const resolvedCategoryId = key ? (ruleMap.get(key) ?? null) : null;
+    // A rule saved under the full original text still applies.
+    const originalKey = row.originalRecipient
+      ? identityKey({ recipient: row.originalRecipient, counterpartyIban: row.counterpartyIban })
+      : null;
+    const resolvedCategoryId = key ? (ruleMap.get(key) ?? (originalKey ? ruleMap.get(originalKey) : null) ?? null) : null;
     return {
       isDuplicate: duplicates[i],
       resolvedCategoryId,
@@ -392,8 +396,18 @@ async function runImport(
   }
 
   const records = toWrite.map((row) => {
-    const counterparty = { recipient: row.recipient, counterpartyIban: row.counterpartyIban };
-    const key = identityKey(counterparty);
+    const cleanCounterparty = { recipient: row.recipient, counterpartyIban: row.counterpartyIban };
+    const key = identityKey(cleanCounterparty);
+    // Rules saved under the full original text (before names were cleaned)
+    // keep working: they are used when no rule exists for the clean name.
+    const originalCounterparty = row.originalRecipient
+      ? { recipient: row.originalRecipient, counterpartyIban: row.counterpartyIban }
+      : null;
+    const originalKey = originalCounterparty ? identityKey(originalCounterparty) : null;
+    const counterparty =
+      originalCounterparty && originalKey && key && !bookRuleMap.has(key) && bookRuleMap.has(originalKey)
+        ? originalCounterparty
+        : cleanCounterparty;
     const overrideBook = key ? bookOverrides[key] : undefined;
     const resolvedBook = resolveBookId({
       transactionBookId: overrideBook ?? null,
@@ -401,7 +415,7 @@ async function runImport(
       accountDefaultBookId: account.default_book_id,
       recipientRules: bookRuleMap,
     });
-    const resolvedCategory = key ? (categoryRuleMap.get(key) ?? null) : null;
+    const resolvedCategory = key ? (categoryRuleMap.get(key) ?? (originalKey ? categoryRuleMap.get(originalKey) : null) ?? null) : null;
     return {
       user_id: user.id,
       account_id: accountId,
