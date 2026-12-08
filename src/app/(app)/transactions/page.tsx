@@ -2,7 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { withCategoryBooks } from "@/lib/load-categories";
 import { getPresetRange } from "@/lib/date-presets";
 import { getUserSettings } from "@/lib/user-settings";
-import { parseFiltersFromParams, type SearchParamsInput } from "@/lib/transaction-filters";
+import { applyImportPeriod, parseFiltersFromParams, type SearchParamsInput } from "@/lib/transaction-filters";
 import { getFilteredTransactions } from "@/app/(app)/transactions/actions";
 import { TransactionsView } from "@/components/transactions/transactions-view";
 import { ReactiveBookSuggestion } from "@/components/transactions/reactive-book-suggestion";
@@ -17,7 +17,21 @@ export default async function TransactionsPage({
   const [params, settings] = await Promise.all([searchParams, getUserSettings()]);
 
   const defaultRange = getPresetRange("month", settings.paydayAnchorDay);
-  const filters = parseFiltersFromParams(params, defaultRange);
+  let filters = parseFiltersFromParams(params, defaultRange);
+
+  // Scoped to one import: show that import's own period (see applyImportPeriod).
+  if (filters.importId) {
+    const { data: imp } = await supabase
+      .from("imports")
+      .select("statement_start_date, statement_end_date")
+      .eq("id", filters.importId)
+      .maybeSingle();
+    filters = applyImportPeriod(
+      filters,
+      params,
+      imp ? { start: imp.statement_start_date, end: imp.statement_end_date } : null,
+    );
+  }
 
   const [{ data: accounts }, { data: books }, { data: categories }, transactionsResult] =
     await Promise.all([

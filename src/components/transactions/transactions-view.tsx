@@ -509,18 +509,23 @@ export function TransactionsView({
   async function handleOfferCategoryRule(recipient: string, categoryId: string, sourceId: string) {
     const row = rows.find((r) => r.id === sourceId);
     const iban = row?.counterpartyIban ?? null;
-    await setRecipientCategoryRule(recipient, categoryId, iban);
-    const res = await applyRuleForRecipient(recipient, iban, categoryId, sourceId);
-
-    // A row that already has a book remembers it with the category: the book
-    // rule is stored too and fills the recipient's other rows that have no
-    // book yet (never one set by hand, never a transfer). One toast, one Undo.
-    let book: { bookId: string; ids: string[] } | undefined;
-    if (row?.bookId && showBookFeature && !row.isTransfer) {
-      await setRecipientBookRule(recipient, row.bookId, iban);
-      const bookRes = await applyBookToUnassignedForRecipient(recipient, iban, row.bookId, sourceId);
-      if (bookRes.success && bookRes.ids.length > 0) book = { bookId: row.bookId, ids: bookRes.ids };
-    }
+    // Category and book work run side by side (they touch different columns),
+    // so both land in one render with one toast instead of one after the other.
+    const bookId = row?.bookId && showBookFeature && !row.isTransfer ? row.bookId : null;
+    const [, res, bookRes] = await Promise.all([
+      setRecipientCategoryRule(recipient, categoryId, iban),
+      applyRuleForRecipient(recipient, iban, categoryId, sourceId),
+      bookId
+        ? Promise.all([
+            setRecipientBookRule(recipient, bookId, iban),
+            applyBookToUnassignedForRecipient(recipient, iban, bookId, sourceId),
+          ]).then(([, applied]) => applied)
+        : Promise.resolve(null),
+    ]);
+    // The recipient's other rows that have no book yet get it with the
+    // category (never one set by hand, never a transfer). One toast, one Undo.
+    const book =
+      bookId && bookRes && bookRes.success && bookRes.ids.length > 0 ? { bookId, ids: bookRes.ids } : undefined;
     if (res.changes.length === 0 && !book) return;
     applyCategoryChanges(res.changes, book);
   }

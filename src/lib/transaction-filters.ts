@@ -69,3 +69,17 @@ export function filtersToSearchParams(filters: FiltersState): URLSearchParams {
   if (filters.importId) params.set("import", filters.importId);
   return params;
 }
+
+// Arriving from the Import page scoped to one import, the default
+// "this month" range would hide older statements. Unless the link carries an
+// explicit range, switch to that import's own period (shown as a custom range
+// in the period control, still changeable). Normal visits are untouched.
+export function applyImportPeriod(
+  filters: FiltersState,
+  params: SearchParamsInput,
+  importPeriod: { start: string | null; end: string | null } | null,
+): FiltersState {
+  if (!filters.importId || !importPeriod?.start || !importPeriod.end) return filters;
+  if (firstValue(params.from) || firstValue(params.to) || firstValue(params.period)) return filters;
+  return { ...filters, period: "custom", dateFrom: importPeriod.start, dateTo: importPeriod.end };
+}
