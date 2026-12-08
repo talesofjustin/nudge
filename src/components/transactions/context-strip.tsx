@@ -128,6 +128,9 @@ export function ContextStrip({
   needsBookCount = 0,
   showOnlyNeedsBook = false,
   onToggleNeedsBook,
+  selectedSuggestionCount = 0,
+  onConfirmSuggestions,
+  viewSuggestionCount = 0,
 }: {
   dateFrom: string;
   dateTo: string;
@@ -157,7 +160,12 @@ export function ContextStrip({
   needsBookCount?: number;
   showOnlyNeedsBook?: boolean;
   onToggleNeedsBook?: () => void;
+  // Suggestions (dashed auto badges) among the selected rows / in the view.
+  selectedSuggestionCount?: number;
+  onConfirmSuggestions?: (scope: "selection" | "view") => void;
+  viewSuggestionCount?: number;
 }) {
+  const [confirmingAll, setConfirmingAll] = useState(false);
   // A fragment, not a wrapper div: the selection bar below is `sticky`, and a
   // sticky element only sticks within its parent — a wrapper just 44px tall
   // would pin it nowhere, leaving "Mark as reviewed" scrolled out of reach.
@@ -229,6 +237,18 @@ export function ContextStrip({
               >
                 {marking ? "Marking…" : "Mark as reviewed"}
               </button>
+              {selectedSuggestionCount > 0 && onConfirmSuggestions && (
+                <>
+                  <span className="text-muted">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onConfirmSuggestions("selection")}
+                    className="font-medium text-violet-600 hover:underline"
+                  >
+                    Confirm suggestions ({selectedSuggestionCount})
+                  </button>
+                </>
+              )}
               {books.length > 1 && onBulkSetBook && (
                 <>
                   <span className="text-muted">·</span>
@@ -261,6 +281,40 @@ export function ContextStrip({
               <StatusChip tone="violet" active={showOnlyUnreviewed} onClick={onToggleUnreviewed}>
                 {unreviewedCount} auto-categorised, not yet reviewed
               </StatusChip>
+            )}
+            {showOnlyUnreviewed && viewSuggestionCount > 0 && onConfirmSuggestions && (
+              confirmingAll ? (
+                <span className="flex items-center gap-2 text-[12.5px]">
+                  <span className="text-muted">
+                    Confirm {viewSuggestionCount} suggestion{viewSuggestionCount === 1 ? "" : "s"}?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingAll(false)}
+                    className="font-medium text-muted hover:text-foreground"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingAll(false);
+                      onConfirmSuggestions("view");
+                    }}
+                    className="font-medium text-violet-600 hover:underline"
+                  >
+                    Confirm
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingAll(true)}
+                  className="text-[12.5px] font-medium text-violet-600 hover:underline"
+                >
+                  Confirm all suggestions in this view
+                </button>
+              )
             )}
           </div>
         )}

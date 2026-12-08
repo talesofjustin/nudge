@@ -8,7 +8,7 @@ import { BookPicker, type BookInfo } from "@/components/transactions/book-picker
 import { TransactionSplitEditor } from "@/components/transactions/transaction-split-editor";
 import { type CategoryInfo } from "@/components/transactions/category-badge";
 import { RefreshIcon } from "@/components/icons/category-icons";
-import { ChevronRightIcon, SplitIcon, TransferIcon, TrashIcon } from "@/components/icons/dashboard-icons";
+import { CheckIcon, ChevronRightIcon, SplitIcon, TransferIcon, TrashIcon } from "@/components/icons/dashboard-icons";
 import { parseRawDescription } from "@/lib/parse-raw-description";
 import { countUnassignedBooksForRecipient, type TransactionRowData } from "@/app/(app)/transactions/actions";
 import { countRuleTargets } from "@/app/(app)/transactions/rule-actions";
@@ -81,6 +81,7 @@ export function TransactionRow({
   onOfferCategoryRule,
   onSplitsChanged,
   onToggleTransfer,
+  onConfirmSuggestion,
   updated = false,
 }: {
   row: TransactionRowData;
@@ -121,6 +122,8 @@ export function TransactionRow({
   onOfferCategoryRule: (recipient: string, categoryId: string, sourceId: string) => void;
   onSplitsChanged: (id: string, splits: TransactionSplitData[]) => void;
   onToggleTransfer: (recipient: string, markAsTransfer: boolean) => void;
+  // One-click confirmation of an auto-categorised suggestion (no rule change).
+  onConfirmSuggestion: (id: string) => void;
 }) {
   const [editingDescription, setEditingDescription] = useState(false);
   const [draft, setDraft] = useState(row.description ?? "");
@@ -294,6 +297,18 @@ export function TransactionRow({
                   }
                 />
               </div>
+              {isUnreviewedAuto && row.categoryId && (
+                <Tooltip content="Confirm suggestion">
+                  <button
+                    type="button"
+                    onClick={() => onConfirmSuggestion(row.id)}
+                    aria-label="Confirm suggestion"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted-2 transition-colors hover:border-violet-400 hover:bg-violet-50 hover:text-violet-600 focus-visible:border-violet-400 focus-visible:text-violet-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                  >
+                    <CheckIcon className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+              )}
             </div>
           )}
         </td>

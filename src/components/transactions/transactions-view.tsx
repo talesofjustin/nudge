@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { CheckIcon } from "@/components/icons/dashboard-icons";
 import { TransactionsToolbar } from "@/components/transactions/transactions-toolbar";
+import { isSuggestion } from "@/lib/suggestion";
 import { ApplyRulesAction } from "@/components/transactions/apply-rules-action";
 import { ContextStrip } from "@/components/transactions/context-strip";
 import { TransactionRow } from "@/components/transactions/transaction-row";
@@ -19,6 +20,8 @@ import {
   updateCategory,
   deleteTransactions,
   markTransactionsReviewed,
+  confirmSuggestions,
+  unconfirmSuggestions,
   setRecipientBookRule,
   setRecipientCategoryRule,
   applyBookToUnassignedForRecipient,
@@ -119,7 +122,7 @@ export function TransactionsView({
   const viewKey = `${showOnlyNeedsReview}|${showOnlyUnreviewed}|${showOnlyNeedsBook}|${JSON.stringify(filters)}`;
   // Filters a row can stop matching by being acted on (and that therefore
   // keep acted-on rows in place, see touchedIds).
-  const resolvingFilterActive = showOnlyNeedsReview || showOnlyNeedsBook;
+  const resolvingFilterActive = showOnlyNeedsReview || showOnlyNeedsBook || showOnlyUnreviewed;
   const [touched, setTouched] = useState<{ key: string; ids: Set<string> }>({ key: viewKey, ids: new Set() });
   const touchedIds = touched.key === viewKey ? touched.ids : NO_IDS;
   const [reviewToast, setReviewToast] = useState<{ ids: string[]; message: string; undo: () => void } | null>(null);
@@ -195,7 +198,7 @@ export function TransactionsView({
       // A row acted on in this view stays visible (see touchedIds) instead
       // of disappearing the moment it would otherwise fail this filter.
       if (showOnlyNeedsReview && !needsReview(r) && !touchedIds.has(r.id)) return false;
-      if (showOnlyUnreviewed && !(r.categorySource === "auto" && !r.reviewedAt)) return false;
+      if (showOnlyUnreviewed && !isSuggestion(r) && !touchedIds.has(r.id)) return false;
       if (showOnlyNeedsBook && !needsBook(r) && !touchedIds.has(r.id)) return false;
       return true;
     })
@@ -349,7 +352,7 @@ export function TransactionsView({
     // Same batch as the optimistic update: the row never leaves the filtered
     // list, not even for the duration of the server call (category, same
     // category again, recurring, undo).
-    if (prevRow && (needsReview(prevRow) || needsBook(prevRow))) keepVisible([id]);
+    if (prevRow && (needsReview(prevRow) || needsBook(prevRow) || isSuggestion(prevRow))) keepVisible([id]);
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...toRowPatch(updates) } : r)));
     await updateTransaction(id, updates);
 
@@ -399,6 +402,42 @@ export function TransactionsView({
         }
       }
     }
+  }
+
+  // Confirms suggestions (one row, the selection or everything in the view).
+  // Same batch as the optimistic update: rows are kept visible first, so
+  // nothing leaves the list or moves. Never touches rules. One Undo for all.
+  async function confirmSuggestionRows(targets: TransactionRowData[], message: string) {
+    if (targets.length === 0) return;
+    const ids = targets.map((r) => r.id);
+    const idSet = new Set(ids);
+    const now = new Date().toISOString();
+    keepVisible(ids);
+    setRows((prev) =>
+      prev.map((r) => (idSet.has(r.id) ? { ...r, categorySource: "manual" as const, reviewedAt: now } : r)),
+    );
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set([...prev].filter((id) => !idSet.has(id)))));
+    showToast(ids, message, () => {
+      setRows((prev) =>
+        prev.map((r) => (idSet.has(r.id) ? { ...r, categorySource: "auto" as const, reviewedAt: null } : r)),
+      );
+      void unconfirmSuggestions(ids);
+    });
+    await confirmSuggestions(ids);
+  }
+
+  function handleConfirmSuggestion(id: string) {
+    const row = rows.find((r) => r.id === id);
+    if (row && isSuggestion(row)) void confirmSuggestionRows([row], "Suggestion confirmed");
+  }
+
+  function handleConfirmSuggestions(scope: "selection" | "view") {
+    const pool = scope === "selection" ? rows.filter((r) => selectedIds.has(r.id)) : visibleRows;
+    const targets = pool.filter(isSuggestion);
+    void confirmSuggestionRows(
+      targets,
+      targets.length === 1 ? "Suggestion confirmed" : `${targets.length} suggestions confirmed`,
+    );
   }
 
   async function handleDeleteRow(id: string) {
@@ -596,6 +635,7 @@ export function TransactionsView({
   async function handleBulkMarkReviewed() {
     setMarking(true);
     const ids = Array.from(selectedIds);
+    keepVisible(ids);
     const res = await markTransactionsReviewed(ids);
     setMarking(false);
     if (res.success) {
@@ -705,6 +745,9 @@ export function TransactionsView({
         needsBookCount={needsBookCount}
         showOnlyNeedsBook={showOnlyNeedsBook}
         onToggleNeedsBook={() => setShowOnlyNeedsBook((v) => !v)}
+        selectedSuggestionCount={rows.filter((r) => selectedIds.has(r.id) && isSuggestion(r)).length}
+        viewSuggestionCount={visibleRows.filter(isSuggestion).length}
+        onConfirmSuggestions={handleConfirmSuggestions}
       />
 
       {reviewingDuplicates && duplicateGroups ? (
@@ -800,9 +843,12 @@ export function TransactionsView({
                       onOfferCategoryRule={handleOfferCategoryRule}
                       onSplitsChanged={handleSplitsChanged}
                       onToggleTransfer={handleToggleTransfer}
+                      onConfirmSuggestion={handleConfirmSuggestion}
                       updated={
                         touchedIds.has(row.id) &&
-                        ((showOnlyNeedsReview && !needsReview(row)) || (showOnlyNeedsBook && !needsBook(row)))
+                        ((showOnlyNeedsReview && !needsReview(row)) ||
+                          (showOnlyNeedsBook && !needsBook(row)) ||
+                          (showOnlyUnreviewed && !isSuggestion(row)))
                       }
                     />
                   ))}

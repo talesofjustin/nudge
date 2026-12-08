@@ -316,6 +316,49 @@ export async function markTransactionsReviewed(ids: string[]): Promise<{ success
   return { success: !error };
 }
 
+// One-click "Confirm suggestion": the category stays, the row becomes a
+// confirmed manual one. Only rows that are still an unreviewed suggestion are
+// touched, so the undo below is exact. Never touches rules.
+export async function confirmSuggestions(ids: string[]): Promise<{ success: boolean }> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user || ids.length === 0) return { success: false };
+
+  const now = new Date().toISOString();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { error } = await supabase
+      .from("transactions")
+      .update({ category_source: "manual", reviewed_at: now })
+      .in("id", ids.slice(i, i + 200))
+      .eq("user_id", user.id)
+      .eq("category_source", "auto")
+      .is("reviewed_at", null);
+    if (error) return { success: false };
+  }
+  return { success: true };
+}
+
+// Undo of confirmSuggestions: back to the dashed, unreviewed suggestion.
+export async function unconfirmSuggestions(ids: string[]): Promise<{ success: boolean }> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user || ids.length === 0) return { success: false };
+
+  for (let i = 0; i < ids.length; i += 200) {
+    const { error } = await supabase
+      .from("transactions")
+      .update({ category_source: "auto", reviewed_at: null })
+      .in("id", ids.slice(i, i + 200))
+      .eq("user_id", user.id);
+    if (error) return { success: false };
+  }
+  return { success: true };
+}
+
 export async function createCategory(
   name: string,
   color: string,
