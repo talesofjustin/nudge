@@ -35,6 +35,8 @@ import type { CategoryKind } from "@/lib/supabase/database.types";
 
 type ColumnAlign = "left" | "right" | "center";
 
+const NO_IDS: Set<string> = new Set();
+
 function getColumns(showBookColumn: boolean): { label: string; width: string; align?: ColumnAlign }[] {
   const base: { label: string; width: string; align?: ColumnAlign }[] = [
     { label: "", width: "3%", align: "center" },
@@ -99,11 +101,15 @@ export function TransactionsView({
   // query param, so toggling it must never trigger the debounced refetch.
   const [showOnlyNeedsReview, setShowOnlyNeedsReview] = useState(() => searchParams.get("review") === "1");
   const [showOnlyUnreviewed, setShowOnlyUnreviewed] = useState(false);
-  // Rows that just resolved while the needs-review filter is active: kept
-  // in `visibleRows` a moment longer (rendered with a fade) instead of
-  // vanishing the instant they'd otherwise drop out of the filter, and
-  // what the toast's "Undo" reverts.
-  const [pendingRemovalIds, setPendingRemovalIds] = useState<Set<string>>(new Set());
+  // Rows acted on while the needs-review filter is active. They stay in
+  // `visibleRows`, in place and with their controls, until the view changes
+  // (a filter, chip or reload) — so a recurring flag or a mistake can still
+  // be fixed after the row stopped needing review. Tagged with the view they
+  // belong to rather than cleared by an effect: a stale tag is simply
+  // ignored. What the toast's "Undo" reverts is tracked separately below.
+  const viewKey = `${showOnlyNeedsReview}|${showOnlyUnreviewed}|${JSON.stringify(filters)}`;
+  const [touched, setTouched] = useState<{ key: string; ids: Set<string> }>({ key: viewKey, ids: new Set() });
+  const touchedIds = touched.key === viewKey ? touched.ids : NO_IDS;
   const [reviewToast, setReviewToast] = useState<{ ids: string[]; message: string; undo: () => void } | null>(null);
   const toastHideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[] | null>(null);
@@ -170,20 +176,23 @@ export function TransactionsView({
 
   const visibleRows = rows
     .filter((r) => {
-      // A row that just resolved stays visible (mid-fade, see
-      // pendingRemovalIds) instead of disappearing the instant it would
-      // otherwise fail this filter.
-      if (showOnlyNeedsReview && !needsReview(r) && !pendingRemovalIds.has(r.id)) return false;
+      // A row acted on in this view stays visible (see touchedIds) instead
+      // of disappearing the moment it would otherwise fail this filter.
+      if (showOnlyNeedsReview && !needsReview(r) && !touchedIds.has(r.id)) return false;
       if (showOnlyUnreviewed && !(r.categorySource === "auto" && !r.reviewedAt)) return false;
       return true;
     })
-    .sort((a, b) => (isReviewingImport ? Number(isRowResolved(a)) - Number(isRowResolved(b)) : 0));
+    // Import review lists unresolved rows first; a row acted on in this view
+    // keeps its place instead of dropping to the resolved ones at the end.
+    .sort((a, b) => {
+      if (!isReviewingImport) return 0;
+      const settled = (r: TransactionRowData) => Number(isRowResolved(r) && !touchedIds.has(r.id));
+      return settled(a) - settled(b);
+    });
 
   // Rows leaving the list must not move the viewport (see the hook). The
   // reservation starts over whenever the view itself changes.
-  const { listRef, lock: lockListHeight } = useScrollStableList(
-    `${showOnlyNeedsReview}|${showOnlyUnreviewed}|${JSON.stringify(filters)}`,
-  );
+  const { listRef, lock: lockListHeight } = useScrollStableList(viewKey);
 
   // The `indeterminate` visual state has no JSX prop — it's DOM-property
   // only, so it has to be imperatively synced onto the checkbox element.
@@ -258,17 +267,17 @@ export function TransactionsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showOnlyNeedsReview]);
 
-  // Fades a just-resolved row out instead of yanking it from the filtered
-  // list, and surfaces a toast whose "Undo" reverses exactly that change.
-  // Only fires while the needs-review filter is actually active — outside
-  // it there's nothing to animate out of.
+  // Keeps a just-resolved row in the filtered list (marked as updated) and
+  // surfaces a toast whose "Undo" reverses exactly that change. Only fires
+  // while the needs-review filter is actually active — outside it nothing
+  // would leave the list.
   function flashResolved(ids: string[], message: string, undo: () => void) {
     if (!showOnlyNeedsReview || ids.length === 0) return;
 
-    setPendingRemovalIds((prev) => {
-      const next = new Set(prev);
+    setTouched((prev) => {
+      const next = new Set(prev.key === viewKey ? prev.ids : []);
       ids.forEach((id) => next.add(id));
-      return next;
+      return { key: viewKey, ids: next };
     });
 
     if (toastHideTimeoutRef.current) clearTimeout(toastHideTimeoutRef.current);
@@ -276,23 +285,15 @@ export function TransactionsView({
     toastHideTimeoutRef.current = setTimeout(() => {
       setReviewToast((t) => (t && t.ids === ids ? null : t));
     }, 5000);
-
-    setTimeout(() => {
-      setPendingRemovalIds((prev) => {
-        const next = new Set(prev);
-        ids.forEach((id) => next.delete(id));
-        return next;
-      });
-    }, 450);
   }
 
   function handleUndoToast() {
     if (!reviewToast) return;
     reviewToast.undo();
-    setPendingRemovalIds((prev) => {
-      const next = new Set(prev);
+    setTouched((prev) => {
+      const next = new Set(prev.ids);
       reviewToast.ids.forEach((id) => next.delete(id));
-      return next;
+      return { key: prev.key, ids: next };
     });
     if (toastHideTimeoutRef.current) clearTimeout(toastHideTimeoutRef.current);
     setReviewToast(null);
@@ -322,13 +323,29 @@ export function TransactionsView({
     await updateTransaction(id, updates);
 
     // Flagging/unflagging recurring status can create, extend, or reassign
-    // a whole recurring_groups cluster server-side — a full refetch is the
-    // only way this row (and any siblings in the same amount cluster) picks
-    // up the server-computed recurringTypicalAmount/isRecurringOutlier
-    // fields without a manual reselect.
+    // a whole recurring_groups cluster server-side — a refetch is the only
+    // way this row (and any siblings in the same amount cluster) picks up
+    // the server-computed recurring fields. Only those fields are merged
+    // into the rows already on screen: replacing the list would reorder
+    // rows (and discard edits still in flight) just to learn three values.
     if (updates.isRecurring !== undefined) {
       const res = await getFilteredTransactions(buildFilterParams());
-      if (res.success) setRows(res.rows);
+      if (res.success) {
+        const fresh = new Map(res.rows.map((r) => [r.id, r]));
+        setRows((prev) =>
+          prev.map((r) => {
+            const f = fresh.get(r.id);
+            return f
+              ? {
+                  ...r,
+                  isRecurring: f.isRecurring,
+                  recurringTypicalAmount: f.recurringTypicalAmount,
+                  isRecurringOutlier: f.isRecurringOutlier,
+                }
+              : r;
+          }),
+        );
+      }
     }
 
     if (prevRow) {
@@ -668,7 +685,7 @@ export function TransactionsView({
                       onOfferCategoryRule={handleOfferCategoryRule}
                       onSplitsChanged={handleSplitsChanged}
                       onToggleTransfer={handleToggleTransfer}
-                      fading={pendingRemovalIds.has(row.id)}
+                      updated={showOnlyNeedsReview && touchedIds.has(row.id) && !needsReview(row)}
                     />
                   ))}
                 </tbody>

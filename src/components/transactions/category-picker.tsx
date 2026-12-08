@@ -78,20 +78,21 @@ export function CategoryPicker({
     return () => observer.disconnect();
   }, [listNode]);
 
-  // "Never wonder where the category you just made went": scroll it into
-  // view and hold a brief highlight instead of just landing back in an
-  // unchanged-looking list. Runs after the DOM has the new pill in it,
-  // then closes the popover itself once the highlight's had its moment —
-  // still a fast create-and-go flow, just with visual confirmation first.
+  // "Never wonder where the category you just made went": back in the list
+  // with the new category highlighted and scrolled into view, and the
+  // picker stays open — creating a category never assigns it, the user
+  // picks it (or not) themselves. Runs after the DOM has the new pill in
+  // it. Scrolls the list container directly: scrollIntoView would also
+  // scroll the page behind the popover.
   useEffect(() => {
     if (!justCreatedId) return;
     const el = document.getElementById(`category-option-${justCreatedId}`);
-    el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    const timeout = setTimeout(() => {
-      setJustCreatedId(null);
-      setOpen(false);
-    }, 1400);
-    return () => clearTimeout(timeout);
+    const container = el?.parentElement;
+    if (!el || !container) return;
+    const e = el.getBoundingClientRect();
+    const c = container.getBoundingClientRect();
+    if (e.bottom > c.bottom) container.scrollTo({ top: container.scrollTop + (e.bottom - c.bottom) + 8, behavior: "smooth" });
+    else if (e.top < c.top) container.scrollTo({ top: container.scrollTop - (c.top - e.top) - 8, behavior: "smooth" });
   }, [justCreatedId]);
 
   function resetForm() {
@@ -129,7 +130,6 @@ export function CategoryPicker({
       setError("Could not create category.");
       return;
     }
-    onChange(created.id, remember);
     setMode({ view: "list" });
     setJustCreatedId(created.id);
   }

@@ -65,7 +65,12 @@ export async function getFilteredTransactions(
     .select(
       "id, account_id, category_id, category_source, reviewed_at, book_id, amount, recipient, counterparty_iban, description, raw_description, occurred_at, has_precise_time, is_recurring, recurring_group_id",
     )
-    .order("occurred_at", { ascending: false });
+    // `id` breaks ties: a statement without times gives many rows the same
+    // occurred_at, and Postgres returns ties in physical order — which an
+    // UPDATE changes, so a row would hop to the front of its tie group
+    // after any edit followed by a refetch.
+    .order("occurred_at", { ascending: false })
+    .order("id", { ascending: true });
 
   if (filters.bookId) query = query.eq("book_id", filters.bookId);
   if (filters.accountId) query = query.eq("account_id", filters.accountId);

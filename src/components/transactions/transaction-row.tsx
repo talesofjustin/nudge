@@ -8,7 +8,7 @@ import { BookPicker, type BookInfo } from "@/components/transactions/book-picker
 import { TransactionSplitEditor } from "@/components/transactions/transaction-split-editor";
 import { type CategoryInfo } from "@/components/transactions/category-badge";
 import { RefreshIcon } from "@/components/icons/category-icons";
-import { ChevronRightIcon, SplitIcon, TransferIcon, TrashIcon } from "@/components/icons/dashboard-icons";
+import { CheckIcon, ChevronRightIcon, SplitIcon, TransferIcon, TrashIcon } from "@/components/icons/dashboard-icons";
 import { parseRawDescription } from "@/lib/parse-raw-description";
 import type { TransactionRowData } from "@/app/(app)/transactions/actions";
 import type { TransactionSplitData } from "@/app/(app)/transactions/split-actions";
@@ -80,7 +80,7 @@ export function TransactionRow({
   onOfferCategoryRule,
   onSplitsChanged,
   onToggleTransfer,
-  fading = false,
+  updated = false,
 }: {
   row: TransactionRowData;
   accountName: string;
@@ -88,10 +88,10 @@ export function TransactionRow({
   categories: CategoryInfo[];
   showBookColumn: boolean;
   selected: boolean;
-  // True for the brief window after this row resolves while the
-  // needs-review filter is active — it fades out here instead of vanishing
-  // the instant transactions-view.tsx's filter would otherwise drop it.
-  fading?: boolean;
+  // True for a row that was acted on while the needs-review filter is
+  // active and no longer needs review: transactions-view.tsx keeps it in the
+  // list, and it shows a check and a light dim — its controls stay live.
+  updated?: boolean;
   onToggleSelect: (id: string) => void;
   onUpdate: (
     id: string,
@@ -172,7 +172,7 @@ export function TransactionRow({
     <>
       <tr
         className={`group h-[52px] border-b border-border transition-opacity duration-300 last:border-0 hover:bg-canvas ${
-          fading ? "pointer-events-none opacity-25" : "opacity-100"
+          updated ? "opacity-70 hover:opacity-100" : "opacity-100"
         }`}
       >
         <td className="px-3 text-center align-middle">
@@ -276,15 +276,24 @@ export function TransactionRow({
               </button>
             </Tooltip>
           ) : (
-            <CategoryPicker
-              categories={categories}
-              value={row.categoryId}
-              recipient={row.recipient}
-              onChange={handleCategoryChange}
-              onCreateCategory={onCreateCategory}
-              onUpdateCategory={onUpdateCategory}
-              unreviewed={isUnreviewedAuto}
-            />
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div className="min-w-0">
+                <CategoryPicker
+                  categories={categories}
+                  value={row.categoryId}
+                  recipient={row.recipient}
+                  onChange={handleCategoryChange}
+                  onCreateCategory={onCreateCategory}
+                  onUpdateCategory={onUpdateCategory}
+                  unreviewed={isUnreviewedAuto}
+                />
+              </div>
+              {updated && (
+                <span data-testid="row-updated" title="Updated" className="shrink-0 text-mint">
+                  <CheckIcon className="h-3.5 w-3.5" aria-label="Updated" />
+                </span>
+              )}
+            </div>
           )}
         </td>
         {showBookColumn && (
