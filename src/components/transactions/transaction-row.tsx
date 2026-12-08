@@ -113,6 +113,7 @@ export function TransactionRow({
     color: string,
     icon: string,
     kind: "spending" | "saving",
+    bookIds?: string[],
   ) => Promise<CategoryInfo | null>;
   onUpdateCategory: (
     id: string,
@@ -286,6 +287,8 @@ export function TransactionRow({
               <div className="min-w-0">
                 <CategoryPicker
                   categories={categories}
+                  books={showBookColumn ? books : []}
+                  bookId={row.bookId}
                   value={row.categoryId}
                   recipient={row.recipient}
                   onChange={handleCategoryChange}

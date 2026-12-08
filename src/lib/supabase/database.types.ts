@@ -486,6 +486,30 @@ export type Database = {
         };
         Relationships: [];
       };
+      category_books: {
+        Row: {
+          id: string;
+          user_id: string;
+          category_id: string;
+          book_id: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          category_id: string;
+          book_id: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          category_id?: string;
+          book_id?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: Record<string, never>;

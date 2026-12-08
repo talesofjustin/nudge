@@ -364,7 +364,9 @@ export async function createCategory(
   color: string,
   icon: string,
   kind: CategoryKind = "spending",
-): Promise<{ id: string; name: string; color: string; icon: string; kind: CategoryKind } | null> {
+  // Books the new category is scoped to; empty = available in every book.
+  bookIds: string[] = [],
+): Promise<{ id: string; name: string; color: string; icon: string; kind: CategoryKind; bookIds: string[] } | null> {
   const supabase = await createClient();
   const {
     data: { user },
@@ -386,7 +388,38 @@ export async function createCategory(
     .single();
 
   if (error || !data) return null;
-  return data;
+
+  let savedBookIds: string[] = [];
+  if (bookIds.length > 0) {
+    const { error: linkError } = await supabase
+      .from("category_books")
+      .insert(bookIds.map((book_id) => ({ user_id: user.id, category_id: data.id, book_id })));
+    if (!linkError) savedBookIds = bookIds;
+  }
+  return { ...data, bookIds: savedBookIds };
+}
+
+// Which books a category is used in. An empty list = every book. Only the
+// scope changes: transactions that already have the category keep it.
+export async function setCategoryBooks(categoryId: string, bookIds: string[]): Promise<{ success: boolean }> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false };
+
+  const { error: deleteError } = await supabase
+    .from("category_books")
+    .delete()
+    .eq("category_id", categoryId)
+    .eq("user_id", user.id);
+  if (deleteError) return { success: false };
+  if (bookIds.length === 0) return { success: true };
+
+  const { error } = await supabase
+    .from("category_books")
+    .insert(bookIds.map((book_id) => ({ user_id: user.id, category_id: categoryId, book_id })));
+  return { success: !error };
 }
 
 export async function updateCategory(

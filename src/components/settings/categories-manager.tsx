@@ -9,7 +9,15 @@ import { ConfirmDeleteButton } from "@/components/ui/confirm-delete-button";
 import { type CategoryInfo } from "@/components/transactions/category-badge";
 import { CATEGORY_ICONS } from "@/lib/category-icons";
 import { CATEGORY_COLOR_SWATCHES } from "@/lib/category-colors";
-import { createCategory, updateCategory, deleteCategory, reorderCategories } from "@/app/(app)/transactions/actions";
+import {
+  createCategory,
+  updateCategory,
+  deleteCategory,
+  reorderCategories,
+  setCategoryBooks,
+} from "@/app/(app)/transactions/actions";
+import type { BookInfo } from "@/components/transactions/book-picker";
+import { normalizeScope, scopeLabel } from "@/lib/category-scope";
 import type { CategoryKind } from "@/lib/supabase/database.types";
 
 type Category = CategoryInfo;
@@ -154,8 +162,65 @@ function KindToggle({ kind, onChange }: { kind: CategoryKind; onChange: (kind: C
   );
 }
 
+// "Used in": which books a category is available in. All books on (or none
+// stored) = available everywhere. Changing it never touches the category on
+// existing transactions, it only changes where it is offered.
+function UsedInPopover({
+  category,
+  books,
+  onChange,
+}: {
+  category: Category;
+  books: BookInfo[];
+  onChange: (bookIds: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const all = books.map((b) => b.id);
+  const selected = category.bookIds && category.bookIds.length > 0 ? category.bookIds : all;
+
+  function toggle(id: string) {
+    const next = selected.includes(id) ? selected.filter((b) => b !== id) : [...selected, id];
+    if (next.length === 0) return; // at least one book stays on
+    onChange(normalizeScope(next, all));
+  }
+
+  const everywhere = !category.bookIds || category.bookIds.length === 0;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Used in: ${scopeLabel(category, books)}. Change`}
+          className={`w-28 shrink-0 truncate rounded-full px-2.5 py-1 text-center text-[11.5px] font-medium transition-colors ${
+            everywhere ? "bg-canvas text-muted hover:text-foreground" : "bg-violet-50 text-violet-600"
+          }`}
+        >
+          {scopeLabel(category, books)}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-52 p-2" align="end">
+        <p className="px-1.5 pb-1 text-[11.5px] font-medium text-muted">Used in</p>
+        {books.map((b) => (
+          <label key={b.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-[13px] hover:bg-canvas">
+            <input
+              type="checkbox"
+              checked={selected.includes(b.id)}
+              onChange={() => toggle(b.id)}
+              className="h-3.5 w-3.5 rounded border-border accent-[var(--violet-600)]"
+            />
+            {b.name}
+          </label>
+        ))}
+        <p className="px-1.5 pt-1 text-[11px] text-muted-2">All books on = available everywhere.</p>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function CategoryRow({
   category,
+  books,
+  onChangeBooks,
   dragging,
   onUpdate,
   onDelete,
@@ -165,6 +230,8 @@ function CategoryRow({
   onDragEnd,
 }: {
   category: Category;
+  books: BookInfo[];
+  onChangeBooks: (bookIds: string[]) => void;
   dragging: boolean;
   onUpdate: (updates: Partial<Omit<Category, "id">>) => void;
   onDelete: () => Promise<void>;
@@ -190,6 +257,7 @@ function CategoryRow({
       <div className="min-w-0 flex-1">
         <NamePopover name={category.name} onSave={(name) => onUpdate({ name })} />
       </div>
+      {books.length > 1 && <UsedInPopover category={category} books={books} onChange={onChangeBooks} />}
       <KindToggle kind={category.kind} onChange={(kind) => onUpdate({ kind })} />
       <ConfirmDeleteButton onConfirm={onDelete} />
     </div>
@@ -207,7 +275,9 @@ function CategoryRow({
 function NewCategoryRow({
   onCreate,
   onDiscard,
+  showScopeSlot = false,
 }: {
+  showScopeSlot?: boolean;
   onCreate: (name: string, color: string, icon: string, kind: CategoryKind) => Promise<void>;
   onDiscard: () => void;
 }) {
@@ -250,6 +320,7 @@ function NewCategoryRow({
           className="h-8 w-full"
         />
       </div>
+      {showScopeSlot && <span className="w-28 shrink-0 text-center text-[11.5px] text-muted-2">All books</span>}
       <KindToggle kind={kind} onChange={setKind} />
       <button
         type="button"
@@ -263,8 +334,9 @@ function NewCategoryRow({
   );
 }
 
-export function CategoriesManager({ categories: initial }: { categories: Category[] }) {
+export function CategoriesManager({ categories: initial, books = [] }: { categories: Category[]; books?: BookInfo[] }) {
   const [categories, setCategories] = useState(initial);
+  const [toast, setToast] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
 
@@ -272,6 +344,15 @@ export function CategoriesManager({ categories: initial }: { categories: Categor
     const created = await createCategory(name, color, icon, kind);
     if (created) setCategories((prev) => [...prev, created]);
     setCreating(false);
+  }
+
+  function handleChangeBooks(id: string, bookIds: string[]) {
+    const name = categories.find((c) => c.id === id)?.name ?? "Category";
+    setCategories((prev) => prev.map((c) => (c.id === id ? { ...c, bookIds } : c)));
+    void setCategoryBooks(id, bookIds).then((res) => {
+      setToast(res.success ? `${name} is now used in: ${scopeLabel({ id, bookIds }, books)}` : `Couldn't change where ${name} is used.`);
+      setTimeout(() => setToast(null), 3500);
+    });
   }
 
   function handleUpdate(id: string, updates: Partial<Omit<Category, "id">>) {
@@ -321,7 +402,9 @@ export function CategoriesManager({ categories: initial }: { categories: Categor
       </div>
 
       <div className="flex flex-col gap-0.5">
-        {creating && <NewCategoryRow onCreate={handleCreate} onDiscard={() => setCreating(false)} />}
+        {creating && (
+          <NewCategoryRow onCreate={handleCreate} onDiscard={() => setCreating(false)} showScopeSlot={books.length > 1} />
+        )}
 
         {categories.length === 0 && !creating ? (
           <p className="text-[13px] text-muted-2">No categories yet.</p>
@@ -330,6 +413,8 @@ export function CategoriesManager({ categories: initial }: { categories: Categor
             <CategoryRow
               key={c.id}
               category={c}
+              books={books}
+              onChangeBooks={(bookIds) => handleChangeBooks(c.id, bookIds)}
               dragging={draggedId === c.id}
               onUpdate={(updates) => handleUpdate(c.id, updates)}
               onDelete={() => handleDelete(c.id)}
@@ -341,6 +426,12 @@ export function CategoriesManager({ categories: initial }: { categories: Categor
           ))
         )}
       </div>
+
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2" role="status">
+          <div className="shadow-soft rounded-full bg-ink-solid px-4 py-2.5 text-[13px] text-white">{toast}</div>
+        </div>
+      )}
     </Card>
   );
 }

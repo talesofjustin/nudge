@@ -60,7 +60,13 @@ export function TransactionSplitEditor({
   categories: CategoryInfo[];
   books: BookInfo[];
   showBookColumn: boolean;
-  onCreateCategory: (name: string, color: string, icon: string, kind: CategoryKind) => Promise<CategoryInfo | null>;
+  onCreateCategory: (
+    name: string,
+    color: string,
+    icon: string,
+    kind: CategoryKind,
+    bookIds?: string[],
+  ) => Promise<CategoryInfo | null>;
   onUpdateCategory: (
     id: string,
     updates: { name: string; color: string; icon: string; kind: CategoryKind },
@@ -171,6 +177,8 @@ export function TransactionSplitEditor({
             />
             <CategoryPicker
               categories={categories}
+              books={showBookColumn ? books : []}
+              bookId={line.bookId}
               value={line.categoryId}
               recipient={null}
               onChange={(categoryId) => updateLine(line.key, { categoryId })}

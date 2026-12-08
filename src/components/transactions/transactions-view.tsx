@@ -456,8 +456,9 @@ export function TransactionsView({
     color: string,
     icon: string,
     kind: CategoryKind,
+    bookIds: string[] = [],
   ): Promise<CategoryInfo | null> {
-    const created = await createCategory(name, color, icon, kind);
+    const created = await createCategory(name, color, icon, kind, bookIds);
     if (created) {
       setCategories((prev) => [...prev, created]);
     }

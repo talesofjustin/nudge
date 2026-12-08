@@ -11,6 +11,7 @@ import { BudgetEditSection } from "@/components/budget/budget-edit-section";
 import { EnvelopeTip } from "@/components/budget/envelope-tip";
 import type { CategoryInfo } from "@/components/transactions/category-badge";
 import type { BookInfo } from "@/components/transactions/book-picker";
+import { isInBook } from "@/lib/category-scope";
 import { getFinancialMonthRange, shiftFinancialMonth, financialMonthBudgetKey } from "@/lib/financial-month";
 import { budgetSearchParams, type BudgetMonth } from "@/lib/budget-filters";
 import { getBudgetProgress, upsertBudget, type BudgetProgressResult } from "@/app/(app)/budget/actions";
@@ -230,7 +231,9 @@ export function BudgetView({
       </div>
 
       <BudgetEditSection
-        categories={categories}
+        // A book's budget lists that book's categories plus the all-book ones;
+        // a category that already has a budget here stays listed.
+        categories={categories.filter((c) => !bookId || isInBook(c, bookId) || budgetsByCategory.has(c.id))}
         budgetsByCategory={budgetsByCategory}
         monthKey={monthKey}
         monthFrom={month.from}

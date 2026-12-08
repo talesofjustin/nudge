@@ -7,6 +7,7 @@ import { Select, SelectItem } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
 import { CategoryBadge, type CategoryInfo } from "@/components/transactions/category-badge";
+import { isInBook } from "@/lib/category-scope";
 import { CheckIcon } from "@/components/icons/dashboard-icons";
 import { getPresetRange, type DatePreset } from "@/lib/date-presets";
 import { sanitizeAmountInput } from "@/lib/sanitize-amount";
@@ -85,6 +86,11 @@ export function TransactionsToolbar({
     ? accounts.find((a) => a.id === filters.accountId)?.name
     : null;
   const hasAmount = filters.amountMin !== "" || filters.amountMax !== "";
+  // With a book filter the category filter lists only that book's categories
+  // (plus all-book ones, and any already selected so it can be unselected).
+  const filterCategories = categories.filter(
+    (c) => !filters.bookId || isInBook(c, filters.bookId) || filters.categoryIds.includes(c.id),
+  );
   const categoryLabel =
     filters.categoryIds.length > 0 ? `Category: ${filters.categoryIds.length}` : "Category";
 
@@ -156,10 +162,10 @@ export function TransactionsToolbar({
         </Select>
       </SecondaryFilterChip>
 
-      {categories.length > 0 && (
+      {filterCategories.length > 0 && (
         <SecondaryFilterChip label={categoryLabel} active={filters.categoryIds.length > 0}>
           <div className="themed-scrollbar flex max-h-64 flex-col gap-0.5 overflow-y-auto">
-            {categories.map((c) => {
+            {filterCategories.map((c) => {
               const checked = filters.categoryIds.includes(c.id);
               return (
                 <button

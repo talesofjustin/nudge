@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { FilterChip } from "@/components/ui/pill";
 import { CategoryBadge, type CategoryInfo } from "@/components/transactions/category-badge";
+import type { BookInfo } from "@/components/transactions/book-picker";
+import { categoriesForBook } from "@/lib/category-scope";
 import { PencilIcon } from "@/components/icons/dashboard-icons";
 import { CATEGORY_ICONS } from "@/lib/category-icons";
 import { CATEGORY_COLOR_SWATCHES } from "@/lib/category-colors";
@@ -37,12 +39,25 @@ export function CategoryPicker({
   emptyLabel,
   unreviewed = false,
   countOthers,
+  books = [],
+  bookId = null,
 }: {
   categories: CategoryInfo[];
+  // With more than one book the picker gets a small switch (one segment per
+  // book plus All) that only changes which categories are listed. It opens
+  // on the transaction's book (`bookId`), or All when there is none.
+  books?: BookInfo[];
+  bookId?: string | null;
   value: string | null;
   recipient: string | null;
   onChange: (categoryId: string | null, remember: boolean) => void;
-  onCreateCategory: (name: string, color: string, icon: string, kind: CategoryKind) => Promise<CategoryInfo | null>;
+  onCreateCategory: (
+    name: string,
+    color: string,
+    icon: string,
+    kind: CategoryKind,
+    bookIds?: string[],
+  ) => Promise<CategoryInfo | null>;
   onUpdateCategory?: (
     id: string,
     updates: { name: string; color: string; icon: string; kind: CategoryKind },
@@ -65,6 +80,10 @@ export function CategoryPicker({
   const [error, setError] = useState<string | null>(null);
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
   const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
+  // "all" or a book id. View-only: never changes the transaction's book.
+  const [scope, setScope] = useState<string>("all");
+  const showScopeSwitch = books.length > 1;
+  const listed = showScopeSwitch && scope !== "all" ? categoriesForBook(categories, scope) : categories;
 
   const current = categories.find((c) => c.id === value) ?? null;
 
@@ -118,7 +137,14 @@ export function CategoryPicker({
     }
     setSubmitting(true);
     setError(null);
-    const created = await onCreateCategory(name.trim(), color, icon, kind);
+    // Created in the book currently shown (all books when "All" is selected).
+    const created = await onCreateCategory(
+      name.trim(),
+      color,
+      icon,
+      kind,
+      showScopeSwitch && scope !== "all" ? [scope] : [],
+    );
     setSubmitting(false);
     if (!created) {
       setError("Could not create category.");
@@ -144,6 +170,7 @@ export function CategoryPicker({
         setOpen(next);
         if (next) {
           setRemember(getStoredRemember());
+          setScope(bookId && books.some((b) => b.id === bookId) ? bookId : "all");
           setOthers(null);
           if (countOthers && recipient) void countOthers().then(setOthers);
         } else {
@@ -172,12 +199,35 @@ export function CategoryPicker({
               <CategoryBadge category={null} />
             </button>
 
+            {showScopeSwitch && (
+              <div
+                role="tablist"
+                aria-label="Show categories of"
+                className="flex items-center gap-0.5 rounded-full bg-canvas p-0.5"
+              >
+                {[{ id: "all", name: "All" }, ...books].map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={scope === b.id}
+                    onClick={() => setScope(b.id)}
+                    className={`min-w-0 flex-1 truncate rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                      scope === b.id ? "bg-surface text-foreground shadow-soft" : "text-muted hover:text-foreground"
+                    }`}
+                  >
+                    {b.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="relative">
               <div
                 ref={setListNode}
                 className={`themed-scrollbar grid max-h-72 grid-cols-2 content-start gap-1.5 overflow-y-auto ${SCROLL_FADE_PAD}`}
               >
-                {categories.map((c) => (
+                {listed.map((c) => (
                   <div
                     key={c.id}
                     id={`category-option-${c.id}`}

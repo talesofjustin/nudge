@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { withCategoryBooks } from "@/lib/load-categories";
 import { getPresetRange } from "@/lib/date-presets";
 import { getUserSettings } from "@/lib/user-settings";
 import { parseFiltersFromParams, type SearchParamsInput } from "@/lib/transaction-filters";
@@ -84,7 +85,7 @@ export default async function TransactionsPage({
       <TransactionsView
         accounts={accounts ?? []}
         books={books ?? []}
-        categories={categories ?? []}
+        categories={await withCategoryBooks(supabase, categories)}
         initialRows={initialRows}
         initialFilters={filters}
         paydayAnchorDay={settings.paydayAnchorDay}

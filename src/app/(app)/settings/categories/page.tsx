@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { withCategoryBooks } from "@/lib/load-categories";
 import { CategoriesManager } from "@/components/settings/categories-manager";
 
 export default async function CategoriesSettingsPage() {
@@ -8,5 +9,6 @@ export default async function CategoriesSettingsPage() {
     .select("id, name, color, icon, kind")
     .order("sort_order", { ascending: true });
 
-  return <CategoriesManager categories={categories ?? []} />;
+  const { data: books } = await supabase.from("books").select("id, name").order("created_at", { ascending: true });
+  return <CategoriesManager categories={await withCategoryBooks(supabase, categories)} books={books ?? []} />;
 }

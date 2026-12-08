@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { withCategoryBooks } from "@/lib/load-categories";
 import { getUserSettings } from "@/lib/user-settings";
 import { getFinancialMonthRange } from "@/lib/financial-month";
 import {
@@ -48,7 +49,7 @@ export default async function BudgetPage({
       <PageHeader title="Budget" subtitle="Plan and track spending against your categories, month by month." />
 
       <BudgetView
-        categories={categories ?? []}
+        categories={await withCategoryBooks(supabase, categories)}
         books={books ?? []}
         initialMonth={month}
         initialBookId={bookId}

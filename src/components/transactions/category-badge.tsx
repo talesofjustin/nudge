@@ -3,7 +3,8 @@ import { TagIcon, TransferIcon } from "@/components/icons/dashboard-icons";
 import { CATEGORY_ICONS } from "@/lib/category-icons";
 import type { CategoryKind } from "@/lib/supabase/database.types";
 
-export type CategoryInfo = { id: string; name: string; color: string; icon: string; kind: CategoryKind };
+// bookIds: the books this category is scoped to; empty or missing = all books.
+export type CategoryInfo = { id: string; name: string; color: string; icon: string; kind: CategoryKind; bookIds?: string[] };
 
 export function CategoryBadge({
   category,
