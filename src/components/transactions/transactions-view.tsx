@@ -271,14 +271,23 @@ export function TransactionsView({
   // surfaces a toast whose "Undo" reverses exactly that change. Only fires
   // while the needs-review filter is actually active — outside it nothing
   // would leave the list.
-  function flashResolved(ids: string[], message: string, undo: () => void) {
+  // Puts rows in the "stays visible" set. Called BEFORE the optimistic
+  // update that could make them fail the filter, in the same render batch:
+  // marking them only after the server round-trip let the row drop out of
+  // the list for that moment and then come back.
+  function keepVisible(ids: string[]) {
     if (!showOnlyNeedsReview || ids.length === 0) return;
-
     setTouched((prev) => {
       const next = new Set(prev.key === viewKey ? prev.ids : []);
       ids.forEach((id) => next.add(id));
       return { key: viewKey, ids: next };
     });
+  }
+
+  function flashResolved(ids: string[], message: string, undo: () => void) {
+    if (!showOnlyNeedsReview || ids.length === 0) return;
+
+    keepVisible(ids);
 
     if (toastHideTimeoutRef.current) clearTimeout(toastHideTimeoutRef.current);
     setReviewToast({ ids, message, undo });
@@ -289,12 +298,9 @@ export function TransactionsView({
 
   function handleUndoToast() {
     if (!reviewToast) return;
+    // The row stays where it is: it needs review again after the undo, and
+    // stays in the acted-on set so it can't flicker out in between.
     reviewToast.undo();
-    setTouched((prev) => {
-      const next = new Set(prev.ids);
-      reviewToast.ids.forEach((id) => next.delete(id));
-      return { key: prev.key, ids: next };
-    });
     if (toastHideTimeoutRef.current) clearTimeout(toastHideTimeoutRef.current);
     setReviewToast(null);
   }
@@ -319,6 +325,10 @@ export function TransactionsView({
     },
   ) {
     const prevRow = rows.find((r) => r.id === id);
+    // Same batch as the optimistic update: the row never leaves the filtered
+    // list, not even for the duration of the server call (category, same
+    // category again, recurring, undo).
+    if (prevRow && needsReview(prevRow)) keepVisible([id]);
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...toRowPatch(updates) } : r)));
     await updateTransaction(id, updates);
 

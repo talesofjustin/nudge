@@ -1,5 +1,6 @@
 "use client";
 
+import { ScrollFades, SCROLL_FADE_PAD, useScrollEdges } from "@/components/ui/scroll-fades";
 import { useEffect, useState } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -58,25 +59,13 @@ export function CategoryPicker({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
-  const [hasOverflow, setHasOverflow] = useState(false);
   const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
 
   const current = categories.find((c) => c.id === value) ?? null;
 
-  // ResizeObserver rather than a one-shot effect on `open`: Radix mounts
-  // PopoverContent's children into its portal slightly after the `open`
-  // prop flips, so a plain useEffect keyed on `open` can fire before the
-  // list ref is attached and never gets a second chance to check. The
-  // observer re-fires for the actual mount and any later size change
-  // (e.g. a newly created category making a short list scrollable).
-  useEffect(() => {
-    if (!listNode) return;
-    const update = () => setHasOverflow(listNode.scrollHeight > listNode.clientHeight + 1);
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(listNode);
-    return () => observer.disconnect();
-  }, [listNode]);
+  // Fades only where there is more to scroll; the list's end padding lets
+  // the last category clear the bottom fade (see ui/scroll-fades).
+  const edges = useScrollEdges(listNode);
 
   // "Never wonder where the category you just made went": back in the list
   // with the new category highlighted and scrolled into view, and the
@@ -179,7 +168,7 @@ export function CategoryPicker({
             <div className="relative">
               <div
                 ref={setListNode}
-                className="themed-scrollbar grid max-h-72 grid-cols-2 gap-1.5 overflow-y-auto"
+                className={`themed-scrollbar grid max-h-72 grid-cols-2 content-start gap-1.5 overflow-y-auto ${SCROLL_FADE_PAD}`}
               >
                 {categories.map((c) => (
                   <div
@@ -213,9 +202,7 @@ export function CategoryPicker({
                   </div>
                 ))}
               </div>
-              {hasOverflow && (
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-6 rounded-b-xl bg-gradient-to-t from-surface to-transparent" />
-              )}
+              <ScrollFades top={edges.top} bottom={edges.bottom} />
             </div>
 
             {recipient && (

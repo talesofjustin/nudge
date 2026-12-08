@@ -8,7 +8,7 @@ import { BookPicker, type BookInfo } from "@/components/transactions/book-picker
 import { TransactionSplitEditor } from "@/components/transactions/transaction-split-editor";
 import { type CategoryInfo } from "@/components/transactions/category-badge";
 import { RefreshIcon } from "@/components/icons/category-icons";
-import { CheckIcon, ChevronRightIcon, SplitIcon, TransferIcon, TrashIcon } from "@/components/icons/dashboard-icons";
+import { ChevronRightIcon, SplitIcon, TransferIcon, TrashIcon } from "@/components/icons/dashboard-icons";
 import { parseRawDescription } from "@/lib/parse-raw-description";
 import type { TransactionRowData } from "@/app/(app)/transactions/actions";
 import type { TransactionSplitData } from "@/app/(app)/transactions/split-actions";
@@ -172,7 +172,9 @@ export function TransactionRow({
     <>
       <tr
         className={`group h-[52px] border-b border-border transition-opacity duration-300 last:border-0 hover:bg-canvas ${
-          updated ? "opacity-70 hover:opacity-100" : "opacity-100"
+          // "Updated in this session" is shown by dimming only — never an icon:
+          // a check next to the badge is reserved for "Confirm suggestion".
+          updated ? "opacity-[0.65] hover:opacity-100" : "opacity-100"
         }`}
       >
         <td className="px-3 text-center align-middle">
@@ -288,11 +290,6 @@ export function TransactionRow({
                   unreviewed={isUnreviewedAuto}
                 />
               </div>
-              {updated && (
-                <span data-testid="row-updated" title="Updated" className="shrink-0 text-mint">
-                  <CheckIcon className="h-3.5 w-3.5" aria-label="Updated" />
-                </span>
-              )}
             </div>
           )}
         </td>
