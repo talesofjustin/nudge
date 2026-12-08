@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { FilterIcon } from "@/components/icons/dashboard-icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { chipVisible } from "@/lib/review-filter";
 import type { BookInfo } from "@/components/transactions/book-picker";
 
 // Bulk "Set book" in the selection bar. Only rendered with more than one book.
@@ -96,6 +97,7 @@ function StatusChip({
     >
       <FilterIcon className="h-3 w-3 shrink-0 opacity-70" />
       {children}
+      {active && <span aria-hidden>×</span>}
     </button>
   );
 }
@@ -267,17 +269,18 @@ export function ContextStrip({
           )
         ) : (
           <div className="flex items-center gap-2">
-            {needsReviewCount > 0 && (
+            {/* An active filter keeps its chip even at zero, so it can always be turned off. */}
+            {chipVisible(needsReviewCount, showOnlyNeedsReview) && (
               <StatusChip tone="amber" active={showOnlyNeedsReview} onClick={onToggleNeedsReview}>
                 {needsReviewCount} {needsReviewLabel}
               </StatusChip>
             )}
-            {books.length > 1 && onToggleNeedsBook && (needsBookCount > 0 || showOnlyNeedsBook) && (
+            {books.length > 1 && onToggleNeedsBook && chipVisible(needsBookCount, showOnlyNeedsBook) && (
               <StatusChip tone="amber" active={showOnlyNeedsBook} onClick={onToggleNeedsBook}>
                 {needsBookCount} need a book
               </StatusChip>
             )}
-            {unreviewedCount > 0 && (
+            {chipVisible(unreviewedCount, showOnlyUnreviewed) && (
               <StatusChip tone="violet" active={showOnlyUnreviewed} onClick={onToggleUnreviewed}>
                 {unreviewedCount} auto-categorised, not yet reviewed
               </StatusChip>

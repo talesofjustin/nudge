@@ -725,10 +725,19 @@ export function TransactionsView({
         needsReviewCount={needsReviewCount}
         needsReviewLabel={needsReviewLabel}
         showOnlyNeedsReview={showOnlyNeedsReview}
-        onToggleNeedsReview={() => setShowOnlyNeedsReview((v) => !v)}
+        onToggleNeedsReview={() => {
+          // One review view at a time, so the list always matches the chip that is on.
+          setShowOnlyUnreviewed(false);
+          setShowOnlyNeedsBook(false);
+          setShowOnlyNeedsReview((v) => !v);
+        }}
         unreviewedCount={unreviewedCount}
         showOnlyUnreviewed={showOnlyUnreviewed}
-        onToggleUnreviewed={() => setShowOnlyUnreviewed((v) => !v)}
+        onToggleUnreviewed={() => {
+          setShowOnlyNeedsReview(false);
+          setShowOnlyNeedsBook(false);
+          setShowOnlyUnreviewed((v) => !v);
+        }}
         duplicateCount={duplicateGroups?.reduce((sum, g) => sum + g.transactions.filter((t) => !t.reviewedAt).length, 0) ?? 0}
         duplicateBannerDismissed={duplicateBannerDismissed}
         onReviewDuplicates={() => setReviewingDuplicates(true)}
@@ -745,7 +754,11 @@ export function TransactionsView({
         onBulkSetBook={handleBulkSetBook}
         needsBookCount={needsBookCount}
         showOnlyNeedsBook={showOnlyNeedsBook}
-        onToggleNeedsBook={() => setShowOnlyNeedsBook((v) => !v)}
+        onToggleNeedsBook={() => {
+          setShowOnlyNeedsReview(false);
+          setShowOnlyUnreviewed(false);
+          setShowOnlyNeedsBook((v) => !v);
+        }}
         selectedSuggestionCount={rows.filter((r) => selectedIds.has(r.id) && isSuggestion(r)).length}
         viewSuggestionCount={visibleRows.filter(isSuggestion).length}
         onConfirmSuggestions={handleConfirmSuggestions}
@@ -773,20 +786,33 @@ export function TransactionsView({
           {loading && <p className="px-4 py-3 text-[13px] text-muted">Updating…</p>}
 
           {visibleRows.length === 0 && !loading ? (
-            showOnlyNeedsReview ? (
+            showOnlyNeedsReview || showOnlyUnreviewed || showOnlyNeedsBook ? (
               <div className="flex flex-col items-center gap-2 px-4 py-12 text-center">
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-mint text-white">
                   <CheckIcon className="h-4 w-4" />
                 </span>
                 <p className="text-[13.5px] font-medium text-foreground">All caught up</p>
-                <p className="text-[12.5px] text-muted">Nothing in this period needs review.</p>
+                <p className="text-[12.5px] text-muted">
+                  {showOnlyUnreviewed
+                    ? "No auto-categorised transactions waiting for review."
+                    : showOnlyNeedsBook
+                      ? "Every transaction in this period has a book."
+                      : "Nothing in this period needs review."}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowOnlyNeedsReview(false);
+                    setShowOnlyUnreviewed(false);
+                    setShowOnlyNeedsBook(false);
+                  }}
+                  className="mt-1 text-[13px] font-medium text-violet-600 hover:underline"
+                >
+                  Show all
+                </button>
               </div>
             ) : (
-              <p className="px-4 py-12 text-center text-[13px] text-muted">
-                {showOnlyUnreviewed
-                  ? "No auto-categorised transactions waiting for review."
-                  : "No transactions match these filters."}
-              </p>
+              <p className="px-4 py-12 text-center text-[13px] text-muted">No transactions match these filters.</p>
             )
           ) : (
             <div ref={listRef} className="overflow-x-auto">
