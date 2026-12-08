@@ -146,6 +146,13 @@ test("foreign amount, rate and surcharge are stored in the raw description", () 
   assert.equal(row.amount, -20.1);
 });
 
+test("foreign lines get the amount and rate as note; domestic lines stay empty", () => {
+  const s = ok(newer());
+  assert.equal(s.rows.find((r) => r.recipient === "FOREIGN STORE.COM LONDON")!.description, "22,00 USD · koers 0,91458");
+  assert.equal(s.rows.find((r) => r.recipient === "COFFEE")!.description, null);
+  assert.equal(s.rows.find((r) => r.recipient === "AFLOSSING")!.description, null);
+});
+
 test("AFLOSSING Incasso carries the linked IBAN; Correctie is NOT assumed to be a transfer", () => {
   const s = ok(newer());
   assert.equal(s.rows.find((r) => r.recipient === "AFLOSSING")!.counterpartyIban, "NL00INGB0000000001");

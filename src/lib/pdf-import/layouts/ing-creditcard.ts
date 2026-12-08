@@ -88,7 +88,13 @@ function toRow(block: Block, linkedIban: string): ImportRow | RejectedRow {
     date: occurred.iso,
     amount: amount.value,
     recipient: block.name,
-    description: null,
+    // The statement has no separate description: the "Naam / Omschrijving"
+    // column is the merchant (place included) and becomes the recipient. What
+    // the lines do carry is the foreign amount and rate; that is the note,
+    // short and readable. Domestic lines have nothing more and stay empty.
+    description: block.foreign
+      ? `${block.foreign.amount} ${block.foreign.currency}${block.rate ? ` · koers ${block.rate}` : ""}`
+      : null,
     // The monthly repayment comes from the linked current account; carrying
     // its IBAN lets the own-account logic treat it as a transfer.
     counterpartyIban: isRepayment ? linkedIban : null,
