@@ -5,6 +5,7 @@ import { Card } from "@/components/ui/card";
 import { Select, SelectItem } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { FilePreview } from "./file-preview";
 import { mapRows, splitMappedRows, type ColumnMapping, type ParsedRow } from "@/lib/csv";
 import {
   DATE_FORMAT_CANDIDATES,
@@ -201,6 +202,8 @@ export function MappingStep({
           {notice}
         </p>
       )}
+
+      <FilePreview headers={headers} rows={rows} mapping={mapping} onChangeMapping={onChangeMapping} />
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         {FIELDS.map((f) => (

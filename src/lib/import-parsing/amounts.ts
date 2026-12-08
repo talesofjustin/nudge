@@ -5,6 +5,7 @@
 
 import type { DecimalSeparator, ThousandsSeparator } from "@/lib/supabase/database.types";
 import { DATE_FORMAT_CANDIDATES, parseDateCell } from "./dates";
+import { normalizeHeader } from "./headers";
 
 export type AmountFormat = { decimal: DecimalSeparator; thousands: ThousandsSeparator };
 
@@ -280,19 +281,19 @@ export function detectAmountColumn(
 ): AmountColumnGuess | null {
   if (rows.length === 0) return null;
   const qualifying = headers.filter((h) => {
-    if (exclude.includes(h) || NOT_AMOUNT_HEADER.test(h)) return false;
+    if (exclude.includes(h) || NOT_AMOUNT_HEADER.test(normalizeHeader(h))) return false;
     const values = rows.map((r) => r[h]);
     return numericShare(values) >= NUMERIC_SHARE && !looksLikeDates(values);
   });
   if (qualifying.length === 0) return null;
 
   const rank = (h: string) => {
-    const i = AMOUNT_HEADER_PREFERENCE.findIndex((re) => re.test(h));
+    const i = AMOUNT_HEADER_PREFERENCE.findIndex((re) => re.test(normalizeHeader(h)));
     return i === -1 ? AMOUNT_HEADER_PREFERENCE.length : i;
   };
   const column = [...qualifying].sort((x, y) => rank(x) - rank(y) || headers.indexOf(x) - headers.indexOf(y))[0];
 
-  const net = GROSS.test(column) ? qualifying.find((h) => NET.test(h)) : undefined;
+  const net = GROSS.test(normalizeHeader(column)) ? qualifying.find((h) => NET.test(normalizeHeader(h))) : undefined;
   return {
     column,
     note: net
@@ -306,7 +307,7 @@ export type CurrencyWarning = { column: string; total: number; other: number; cu
 // A Currency/Valuta column holding anything but EUR: amounts are never
 // converted, so the user has to know.
 export function detectForeignCurrency(headers: string[], rows: Record<string, string>[]): CurrencyWarning | null {
-  const column = headers.find((h) => /^\s*(valuta|currency|munt)\b/i.test(h));
+  const column = headers.find((h) => /^(valuta|currency|munt)\b/.test(normalizeHeader(h)));
   if (!column) return null;
   const foreign = new Map<string, number>();
   let other = 0;

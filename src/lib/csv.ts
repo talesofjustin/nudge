@@ -1,5 +1,14 @@
 import { extractCounterpartyIban, extractTransactionTime, extractRecurringReference } from "@/lib/parse-raw-description";
-import { applySign, describeDateFormat, detectAmountColumn, parseAmountCell, parseDateCell, type ParseSettings } from "@/lib/import-parsing";
+import {
+  applySign,
+  describeDateFormat,
+  detectAmountColumn,
+  normalizeHeader,
+  parseAmountCell,
+  parseDateCell,
+  resolveHeader,
+  type ParseSettings,
+} from "@/lib/import-parsing";
 import { normalizeIban } from "@/lib/counterparty-identity";
 import type { ImportRow, RejectedRow } from "@/lib/import-matching";
 
@@ -44,7 +53,8 @@ const COUNTERPARTY_IBAN_HINTS = ["tegenrekeningnummer", "tegenrekening", "counte
 const REFERENCE_HINTS = ["referentie", "reference", "transaction id", "transactie id"];
 
 function guessColumn(headers: string[], hints: string[]): string | null {
-  const lower = headers.map((h) => h.toLowerCase());
+  // Trailing spaces, capitals and accents in a header never stop a match.
+  const lower = headers.map(normalizeHeader);
   for (const hint of hints) {
     const idx = lower.findIndex((h) => h.includes(hint));
     if (idx !== -1) return headers[idx];
@@ -75,6 +85,39 @@ export function guessColumnMappingWithNotes(
     if (found?.note) notes.push(found.note);
   }
   return { mapping, notes };
+}
+
+export const MAPPING_COLUMN_KEYS = [
+  "date",
+  "amount",
+  "recipient",
+  "description",
+  "sign",
+  "counterpartyIban",
+  "reference",
+] as const satisfies readonly (keyof ColumnMapping)[];
+
+// A saved mapping refers to header names as they were when it was saved. Each
+// is matched to this file's header (forgiving trailing spaces, case, accents);
+// `missing` lists saved names the file doesn't have at all.
+export function resolveSavedMapping(
+  saved: Partial<ColumnMapping>,
+  headers: string[],
+): { mapping: Partial<ColumnMapping>; missing: string[] } {
+  const mapping: Partial<ColumnMapping> = {};
+  const missing: string[] = [];
+  for (const key of MAPPING_COLUMN_KEYS) {
+    const name = saved[key];
+    if (name === undefined) continue;
+    if (name === null) {
+      mapping[key] = null;
+      continue;
+    }
+    const found = resolveHeader(name, headers);
+    if (found) mapping[key] = found;
+    else missing.push(name);
+  }
+  return { mapping, missing };
 }
 
 export function guessColumnMapping(headers: string[], rows?: ParsedRow[]): ColumnMapping {
@@ -214,4 +257,36 @@ export function splitMappedRows(
     }
   });
   return { rows, rejected };
+}
+
+// ---- Column roles (the "Use as…" menu on the file preview) -----------------
+
+export type ColumnRole = (typeof MAPPING_COLUMN_KEYS)[number];
+
+export const COLUMN_ROLE_LABELS: Record<ColumnRole, string> = {
+  date: "Date",
+  amount: "Amount",
+  recipient: "Recipient",
+  description: "Description",
+  counterpartyIban: "Counterparty account",
+  reference: "Bank reference",
+  sign: "Debit/credit",
+};
+
+// The roles a column currently plays, in menu order.
+export function rolesForColumn(mapping: ColumnMapping, column: string): ColumnRole[] {
+  return MAPPING_COLUMN_KEYS.filter((k) => mapping[k] === column);
+}
+
+// Gives `column` the role (taking it from whichever column had it), or, when
+// the column already has that role, takes it away. `null` = "Not used": the
+// column loses every role.
+export function assignColumnRole(mapping: ColumnMapping, column: string, role: ColumnRole | null): ColumnMapping {
+  const next = { ...mapping };
+  if (role === null) {
+    for (const k of MAPPING_COLUMN_KEYS) if (next[k] === column) next[k] = null;
+    return next;
+  }
+  next[role] = next[role] === column ? null : column;
+  return next;
 }

@@ -13,7 +13,14 @@ import { DoneStep } from "@/components/import/done-step";
 import { PdfAccountStep } from "@/components/import/pdf-account-step";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
 import type { BookInfo } from "@/components/transactions/book-picker";
-import { guessColumnMappingWithNotes, mapRows, splitMappedRows, type ColumnMapping, type ParsedRow } from "@/lib/csv";
+import {
+  guessColumnMappingWithNotes,
+  mapRows,
+  resolveSavedMapping,
+  splitMappedRows,
+  type ColumnMapping,
+  type ParsedRow,
+} from "@/lib/csv";
 import {
   importTransactions,
   markOwnAccountTransfer,
@@ -24,7 +31,7 @@ import {
 import { findAccountByContract, type PdfFileOutcome } from "@/lib/pdf-import";
 import type { ImportRow, ImportSubmitRow, RejectedRow } from "@/lib/import-matching";
 import { upsertUserSettings, type UserSettings } from "@/lib/user-settings";
-import { resolveParseSettings, savedFormatFields, type ParseSettings } from "@/lib/import-parsing";
+import { nameBlankHeader, resolveParseSettings, savedFormatFields, type ParseSettings } from "@/lib/import-parsing";
 
 const EMPTY_SETTINGS: ParseSettings = { dateFormat: null, amountFormat: null, expenseValue: null, invertSign: false };
 
@@ -208,6 +215,8 @@ export function ImportWizard({
     Papa.parse<ParsedRow>(file, {
       header: true,
       skipEmptyLines: true,
+      // An empty header cell becomes "(column 7)" so it can be shown and mapped.
+      transformHeader: nameBlankHeader,
       complete: (results) => {
         setReading(false);
         if (results.data.length === 0) {
@@ -226,22 +235,23 @@ export function ImportWizard({
         // A mapping saved for this account may not fit this file (a different
         // bank's export, renamed columns). Applying it anyway would reject
         // every row, so fall back to the mapping step and say why.
-        const missingColumns = saved
-          ? [saved.date, saved.amount, saved.recipient, saved.description, saved.sign, saved.counterpartyIban, saved.reference]
-              .filter((c): c is string => !!c && !fields.includes(c))
-          : [];
+        // Saved names are matched forgivingly (a trailing space added or
+        // dropped by the bank still matches) to this file's own headers.
+        const resolved = saved ? resolveSavedMapping(saved, fields) : null;
+        const missingColumns = resolved?.missing ?? [];
+        const fits = !!saved && missingColumns.length === 0;
 
         const columns: ColumnMapping =
-          saved && missingColumns.length === 0
+          saved && resolved && fits
             ? {
-                date: saved.date,
-                amount: saved.amount,
-                recipient: saved.recipient,
-                description: saved.description,
-                sign: saved.sign,
-                counterpartyIban: saved.counterpartyIban,
+                date: resolved.mapping.date ?? null,
+                amount: resolved.mapping.amount ?? null,
+                recipient: resolved.mapping.recipient ?? null,
+                description: resolved.mapping.description ?? null,
+                sign: resolved.mapping.sign ?? null,
+                counterpartyIban: resolved.mapping.counterpartyIban ?? null,
                 // Mappings saved before references existed have no key at all.
-                reference: saved.reference === undefined ? guessed.reference : saved.reference,
+                reference: saved.reference === undefined ? guessed.reference : (resolved.mapping.reference ?? null),
               }
             : guessed;
 
@@ -251,11 +261,11 @@ export function ImportWizard({
           dateValues: columns.date ? results.data.map((r) => r[columns.date!]) : [],
           amountValues: columns.amount ? results.data.map((r) => r[columns.amount!]) : [],
           signValues: columns.sign ? results.data.map((r) => r[columns.sign!]) : null,
-          saved: saved && missingColumns.length === 0 ? saved : null,
+          saved: fits ? saved : null,
         });
         setParseSettings(resolution.settings);
 
-        if (saved && missingColumns.length === 0 && resolution.problems.length === 0) {
+        if (saved && fits && resolution.problems.length === 0) {
           const mapped = mapRows(results.data, columns, resolution.settings);
           const split = splitMappedRows(mapped, columns);
           setPendingRows(split.rows);
