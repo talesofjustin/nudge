@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { analyzeCsvStructure } from "./structure";
 import type { SavedColumnMapping } from "@/lib/supabase/database.types";
 import {
   applySign,
@@ -556,4 +557,39 @@ test("currency warning counts rows that are not EUR", () => {
   assert.deepEqual(w && { other: w.other, total: w.total, currencies: w.currencies }, { other: 3, total: 5, currencies: ["USD", "GBP"] });
   assert.equal(detectForeignCurrency(HEADERS, [mk(0), mk(1)]), null);
   assert.equal(detectForeignCurrency(["Datum", "Bruto"], [{ Datum: "x", Bruto: "1" }]), null);
+});
+
+test("structure: completely empty file", () => {
+  assert.equal(analyzeCsvStructure([]).kind, "empty");
+  assert.equal(analyzeCsvStructure([[""], ["", ""]]).kind, "empty");
+});
+
+test("structure: header-only file has no transactions", () => {
+  assert.equal(analyzeCsvStructure([["Datum", "Naam", "Omschrijving", "Bruto"]]).kind, "no-transactions");
+});
+
+test("structure: metadata-only report (RH/RD/RF) has no transactions", () => {
+  const rows = [
+    ["RH", "2026-05-01", "2026-05-31"],
+    ["RH", "Rapport", "Account"],
+    ["RH", "Periode", "Mei"],
+    ["RD", "Datum", "Naam", "Omschrijving", "Bruto", "Netto"],
+    ["RF", "Totaal aantal records", "0"],
+  ];
+  assert.equal(analyzeCsvStructure(rows).kind, "no-transactions");
+});
+
+test("structure: text that is not a table shows a raw preview", () => {
+  const res = analyzeCsvStructure([["Hello"], ["this is"], ["not a table"]]);
+  assert.equal(res.kind, "no-table");
+  if (res.kind === "no-table") assert.equal(res.preview.length, 3);
+});
+
+test("structure: a normal file is unchanged", () => {
+  const rows = [
+    ["Datum", "Naam", "Bedrag"],
+    ["31-05-2026", "Shop", "-12,50"],
+    ["1-6-2026", "Employer", "2.500,00"],
+  ];
+  assert.equal(analyzeCsvStructure(rows).kind, "ok");
 });

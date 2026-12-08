@@ -11,6 +11,7 @@ export function UploadStep({
   reading,
   error,
   fileErrors = [],
+  preview = null,
 }: {
   // One CSV, or one or more PDF statements; the wizard decides what a mix
   // of files means.
@@ -19,6 +20,8 @@ export function UploadStep({
   error: string | null;
   // Files that were read but can't be imported, each with why.
   fileErrors?: { fileName: string; error: string }[];
+  // First raw lines of a file that is not a transaction table.
+  preview?: string[] | null;
 }) {
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -79,6 +82,14 @@ export function UploadStep({
         <p className="mt-4 text-sm text-danger" role="alert">
           {error}
         </p>
+      )}
+      {preview && preview.length > 0 && (
+        <div className="mt-3 rounded-xl border border-border bg-canvas px-4 py-3">
+          <p className="mb-1.5 text-[12px] font-medium text-muted">First lines of the file</p>
+          <pre className="overflow-x-auto text-[12px] leading-relaxed whitespace-pre text-foreground">
+            {preview.join("\n")}
+          </pre>
+        </div>
       )}
       {fileErrors.length > 0 && (
         <ul className="mt-4 flex flex-col gap-2" role="alert">

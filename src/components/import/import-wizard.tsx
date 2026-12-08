@@ -31,7 +31,15 @@ import { decidePdfAccount, type PdfFileOutcome } from "@/lib/pdf-import";
 import type { ContractNotice } from "@/components/import/review-step";
 import type { ImportRow, ImportSubmitRow, RejectedRow } from "@/lib/import-matching";
 import { upsertUserSettings, type UserSettings } from "@/lib/user-settings";
-import { nameBlankHeader, resolveParseSettings, savedFormatFields, type ParseSettings } from "@/lib/import-parsing";
+import {
+  analyzeCsvStructure,
+  nameBlankHeader,
+  NO_TABLE_MESSAGE,
+  NO_TRANSACTIONS_MESSAGE,
+  resolveParseSettings,
+  savedFormatFields,
+  type ParseSettings,
+} from "@/lib/import-parsing";
 
 const EMPTY_SETTINGS: ParseSettings = { dateFormat: null, amountFormat: null, expenseValue: null, invertSign: false };
 
@@ -60,6 +68,7 @@ export function ImportWizard({
 
   const [reading, setReading] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [parsePreview, setParsePreview] = useState<string[] | null>(null);
   const [parsedRows, setParsedRows] = useState<ParsedRow[]>([]);
   const [headers, setHeaders] = useState<string[]>([]);
   const [mapping, setMapping] = useState<ColumnMapping>(EMPTY_MAPPING);
@@ -252,8 +261,36 @@ export function ImportWizard({
     setContractNotice(null);
     setReading(true);
     setParseError(null);
+    setParsePreview(null);
     setFileName(file.name || null);
 
+    // First look at the raw rows: a file without transactions, or one that is
+    // not a transaction table, stops here, before any mapping step.
+    Papa.parse<string[]>(file, {
+      header: false,
+      skipEmptyLines: false,
+      complete: (raw) => {
+        const structure = analyzeCsvStructure(raw.data);
+        if (structure.kind === "ok") {
+          parseWithHeaders(file);
+          return;
+        }
+        setReading(false);
+        if (structure.kind === "empty") setParseError("This file doesn't contain any rows.");
+        else if (structure.kind === "no-transactions") setParseError(NO_TRANSACTIONS_MESSAGE);
+        else {
+          setParseError(NO_TABLE_MESSAGE);
+          setParsePreview(structure.preview);
+        }
+      },
+      error: (err) => {
+        setReading(false);
+        setParseError(err.message || "Could not read this file.");
+      },
+    });
+  }
+
+  function parseWithHeaders(file: File) {
     Papa.parse<ParsedRow>(file, {
       header: true,
       skipEmptyLines: true,
@@ -533,7 +570,7 @@ export function ImportWizard({
           )}
 
           {step === "upload" && !showMappingUi && !pdfPrompt && (
-            <UploadStep onFiles={handleFiles} reading={reading} error={parseError} fileErrors={pdfFileErrors} />
+            <UploadStep onFiles={handleFiles} reading={reading} error={parseError} preview={parsePreview} fileErrors={pdfFileErrors} />
           )}
 
           {step === "upload" && pdfPrompt && (

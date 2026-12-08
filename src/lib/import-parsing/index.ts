@@ -4,3 +4,4 @@ export * from "./dates";
 export * from "./amounts";
 export * from "./settings";
 export * from "./headers";
+export * from "./structure";
