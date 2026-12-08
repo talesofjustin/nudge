@@ -156,14 +156,14 @@ export function FilePreview({
   }, [measure, headers.length]);
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
         <h3 className="text-[13px] font-medium text-muted">Your file — click a column name to choose what it is</h3>
         <span className="text-[12px] text-muted tabular-nums">
           {headers.length} column{headers.length === 1 ? "" : "s"} · {rows.length} row{rows.length === 1 ? "" : "s"}
         </span>
       </div>
-      <div className="relative">
+      <div className="relative min-w-0 max-w-full">
         <div
           ref={scroller}
           onScroll={measure}

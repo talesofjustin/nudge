@@ -189,7 +189,7 @@ export function MappingStep({
   const currencyWarning = useMemo(() => detectForeignCurrency(headers, rows), [headers, rows]);
 
   return (
-    <Card className="flex flex-col gap-6">
+    <Card className="flex min-w-0 flex-col gap-6">
       <div>
         <h2 className="text-[15px] font-semibold text-ink">Map your columns</h2>
         <p className="mt-1 text-[13px] text-muted">
