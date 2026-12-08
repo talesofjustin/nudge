@@ -1,6 +1,48 @@
 "use client";
 
+import { useState } from "react";
 import { FilterIcon } from "@/components/icons/dashboard-icons";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import type { BookInfo } from "@/components/transactions/book-picker";
+
+// Bulk "Set book" in the selection bar. Only rendered with more than one book.
+function BulkSetBook({ books, onSet }: { books: BookInfo[]; onSet: (bookId: string | null) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" className="font-medium text-violet-600 hover:underline">
+          Set book
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-44 p-1" align="end">
+        {books.map((b) => (
+          <button
+            key={b.id}
+            type="button"
+            onClick={() => {
+              onSet(b.id);
+              setOpen(false);
+            }}
+            className="block w-full rounded-lg px-2 py-1.5 text-left text-[13px] text-foreground hover:bg-canvas"
+          >
+            {b.name}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={() => {
+            onSet(null);
+            setOpen(false);
+          }}
+          className="block w-full rounded-lg px-2 py-1.5 text-left text-[13px] text-muted hover:bg-canvas"
+        >
+          No book
+        </button>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 function formatDay(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, {
@@ -81,6 +123,11 @@ export function ContextStrip({
   onCancelDelete,
   onConfirmDelete,
   onMarkReviewed,
+  books = [],
+  onBulkSetBook,
+  needsBookCount = 0,
+  showOnlyNeedsBook = false,
+  onToggleNeedsBook,
 }: {
   dateFrom: string;
   dateTo: string;
@@ -104,6 +151,12 @@ export function ContextStrip({
   onCancelDelete: () => void;
   onConfirmDelete: () => void;
   onMarkReviewed: () => void;
+  // Book features (more than one book): empty `books` hides them.
+  books?: BookInfo[];
+  onBulkSetBook?: (bookId: string | null) => void;
+  needsBookCount?: number;
+  showOnlyNeedsBook?: boolean;
+  onToggleNeedsBook?: () => void;
 }) {
   // A fragment, not a wrapper div: the selection bar below is `sticky`, and a
   // sticky element only sticks within its parent — a wrapper just 44px tall
@@ -176,6 +229,12 @@ export function ContextStrip({
               >
                 {marking ? "Marking…" : "Mark as reviewed"}
               </button>
+              {books.length > 1 && onBulkSetBook && (
+                <>
+                  <span className="text-muted">·</span>
+                  <BulkSetBook books={books} onSet={onBulkSetBook} />
+                </>
+              )}
               <span className="text-muted">·</span>
               <button
                 type="button"
@@ -191,6 +250,11 @@ export function ContextStrip({
             {needsReviewCount > 0 && (
               <StatusChip tone="amber" active={showOnlyNeedsReview} onClick={onToggleNeedsReview}>
                 {needsReviewCount} {needsReviewLabel}
+              </StatusChip>
+            )}
+            {books.length > 1 && onToggleNeedsBook && (needsBookCount > 0 || showOnlyNeedsBook) && (
+              <StatusChip tone="amber" active={showOnlyNeedsBook} onClick={onToggleNeedsBook}>
+                {needsBookCount} need a book
               </StatusChip>
             )}
             {unreviewedCount > 0 && (

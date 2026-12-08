@@ -8,9 +8,7 @@ import { runImportChecks, previewImportRows, type RowPreview } from "@/app/(app)
 import { summarizeDateRange, formatIsoDateDmy } from "@/lib/import-parsing";
 import type { PdfFileOutcome } from "@/lib/pdf-import";
 import { tallyRows, type ImportRow, type ImportSubmitRow, type RejectedRow } from "@/lib/import-matching";
-import { resolveTransferFlag, setRecipientBookRule, setRecipientCategoryRule } from "@/app/(app)/transactions/actions";
-import { identityKey } from "@/lib/counterparty-identity";
-import type { BookInfo } from "@/components/transactions/book-picker";
+import { resolveTransferFlag, setRecipientCategoryRule } from "@/app/(app)/transactions/actions";
 import type { ImportFlag } from "@/lib/import-checks";
 import type { ColumnMapping } from "@/lib/csv";
 
@@ -64,12 +62,24 @@ function MappingSummary({ mapping, onEdit }: { mapping: ColumnMapping | null; on
   );
 }
 
+// A PDF statement whose contract number doesn't fit the account chosen at the
+// start of the import. Never resolved by silently picking another account.
+export type ContractNotice =
+  | { kind: "other-account"; contract: string; selectedName: string; matchId: string; matchName: string }
+  | {
+      kind: "mismatch";
+      contract: string;
+      selectedName: string;
+      selectedContract: string;
+      matchId: string | null;
+      matchName: string | null;
+    };
+
 export function ReviewStep({
   rows,
   rejected,
   parsedTotal,
   accountId,
-  books,
   mapping,
   onEditMapping,
   onBack,
@@ -77,6 +87,8 @@ export function ReviewStep({
   submitError = null,
   pdfFiles = null,
   note = null,
+  contractNotice = null,
+  onSwitchAccount,
 }: {
   rows: ImportRow[];
   rejected: RejectedRow[];
@@ -84,7 +96,6 @@ export function ReviewStep({
   // the three buckets below must add up to it.
   parsedTotal: number;
   accountId: string;
-  books: BookInfo[];
   mapping: ColumnMapping | null;
   onEditMapping: () => void;
   onBack: () => void;
@@ -94,13 +105,15 @@ export function ReviewStep({
   // above the combined totals.
   pdfFiles?: PdfFileOutcome[] | null;
   note?: string | null;
+  contractNotice?: ContractNotice | null;
+  onSwitchAccount?: (accountId: string) => void;
 }) {
+  const [mismatchConfirmed, setMismatchConfirmed] = useState(false);
   const [status, setStatus] = useState<"checking" | "ready" | "failed">("checking");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [flags, setFlags] = useState<FlagState[]>([]);
   const [rowStates, setRowStates] = useState<RowState[]>([]);
   const [rowFilter, setRowFilter] = useState<RowFilter>("all");
-  const [bookOverrides, setBookOverrides] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -198,23 +211,6 @@ export function ReviewStep({
     );
   }
 
-  async function handleBookItemResolve(flag: FlagState, item: ItemState, bookId: string, remember: boolean) {
-    const recipient = item.data?.recipient;
-    const counterpartyIban = item.data?.counterpartyIban || null;
-    if (recipient) {
-      const key = identityKey({ recipient, counterpartyIban });
-      if (key) setBookOverrides((prev) => ({ ...prev, [key]: bookId }));
-      if (remember) await setRecipientBookRule(recipient, bookId, counterpartyIban);
-    }
-    setFlags((prev) =>
-      prev.map((f) =>
-        f.id === flag.id
-          ? { ...f, items: f.items?.map((i) => (i.id === item.id ? { ...i, resolved: true } : i)) }
-          : f,
-      ),
-    );
-  }
-
   if (status === "checking") {
     return (
       <Card>
@@ -240,7 +236,8 @@ export function ReviewStep({
     );
   }
 
-  const canContinue = flags.every((f) => !isFlagBlocking(f) || isFlagResolved(f));
+  const mismatchOpen = contractNotice?.kind === "mismatch" && !mismatchConfirmed;
+  const canContinue = flags.every((f) => !isFlagBlocking(f) || isFlagResolved(f)) && !mismatchOpen;
 
   return (
     <Card className="flex flex-col gap-5">
@@ -256,6 +253,52 @@ export function ReviewStep({
       {note && (
         <p className="rounded-xl bg-canvas px-3 py-2 text-[12.5px] text-muted" role="status">
           {note}
+        </p>
+      )}
+
+      {contractNotice?.kind === "mismatch" && (
+        <div
+          className={`flex flex-col gap-2 rounded-xl border px-4 py-3 text-[13px] ${
+            mismatchConfirmed ? "border-border bg-canvas text-muted" : "border-amber bg-surface text-foreground"
+          }`}
+          role="alert"
+        >
+          <p>
+            This statement is for contract <span className="font-medium">{contractNotice.contract}</span>, the selected
+            account <span className="font-medium">{contractNotice.selectedName}</span> is linked to{" "}
+            <span className="font-medium">{contractNotice.selectedContract}</span>.
+          </p>
+          {!mismatchConfirmed && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="secondary" onClick={() => setMismatchConfirmed(true)}>
+                Import into {contractNotice.selectedName} anyway
+              </Button>
+              {contractNotice.matchId && onSwitchAccount && (
+                <Button type="button" size="sm" variant="secondary" onClick={() => onSwitchAccount(contractNotice.matchId!)}>
+                  Use {contractNotice.matchName} instead
+                </Button>
+              )}
+              <Button type="button" size="sm" variant="ghost" onClick={onBack}>
+                Go back
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {contractNotice?.kind === "other-account" && (
+        <p className="rounded-xl bg-canvas px-3 py-2 text-[12.5px] text-muted" role="status">
+          Contract {contractNotice.contract} belongs to {contractNotice.matchName}, but you chose{" "}
+          {contractNotice.selectedName}.{" "}
+          {onSwitchAccount && (
+            <button
+              type="button"
+              onClick={() => onSwitchAccount(contractNotice.matchId)}
+              className="font-medium text-violet-600 hover:underline"
+            >
+              Switch to {contractNotice.matchName}
+            </button>
+          )}
         </p>
       )}
 
@@ -306,18 +349,7 @@ export function ReviewStep({
                 <p className="text-[14px] font-medium text-foreground">{flag.title}</p>
                 <p className="mt-1 text-[13px] text-muted">{flag.message}</p>
 
-                {flag.checkId === "book-assignment" && flag.items ? (
-                  <div className="mt-3 flex flex-col gap-2">
-                    {flag.items.map((item) => (
-                      <BookAssignmentRow
-                        key={item.id}
-                        item={item}
-                        books={books}
-                        onResolve={(bookId, remember) => handleBookItemResolve(flag, item, bookId, remember)}
-                      />
-                    ))}
-                  </div>
-                ) : flag.items ? (
+                {flag.items ? (
                   <div className="mt-3 flex flex-col gap-2">
                     {flag.items.map((item) => (
                       <div
@@ -580,7 +612,8 @@ export function ReviewStep({
                 selected: r.selected,
                 overrideDuplicate: r.selected && r.isDuplicate,
               })),
-              bookOverrides,
+              // Books are never asked during import (see import-checks).
+              {},
             )
           }
         >
@@ -588,63 +621,6 @@ export function ReviewStep({
         </Button>
       </div>
     </Card>
-  );
-}
-
-function BookAssignmentRow({
-  item,
-  books,
-  onResolve,
-}: {
-  item: ItemState;
-  books: BookInfo[];
-  onResolve: (bookId: string, remember: boolean) => void;
-}) {
-  const [bookId, setBookId] = useState("");
-  const [remember, setRemember] = useState(true);
-
-  if (item.resolved) {
-    return (
-      <div className="flex items-center justify-between rounded-xl bg-surface px-3 py-2">
-        <span className="text-[13px] font-medium text-foreground">{item.label}</span>
-        <span className="text-[12px] font-medium text-mint">Resolved</span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface px-3 py-2">
-      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{item.label}</span>
-      <select
-        value={bookId}
-        onChange={(e) => setBookId(e.target.value)}
-        className="h-7 rounded-lg border border-border bg-canvas px-2 text-[12.5px] text-foreground outline-none focus:border-violet-400"
-      >
-        <option value="">Choose a book…</option>
-        {books.map((b) => (
-          <option key={b.id} value={b.id}>
-            {b.name}
-          </option>
-        ))}
-      </select>
-      <label className="flex items-center gap-1 text-[11.5px] text-muted">
-        <input
-          type="checkbox"
-          checked={remember}
-          onChange={(e) => setRemember(e.target.checked)}
-          className="h-3 w-3 rounded border-border accent-[var(--violet-600)]"
-        />
-        Remember
-      </label>
-      <Button
-        type="button"
-        size="sm"
-        disabled={!bookId}
-        onClick={() => onResolve(bookId, remember)}
-      >
-        Set
-      </Button>
-    </div>
   );
 }
 

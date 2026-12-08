@@ -48,3 +48,36 @@ export function findAccountByContract<T extends { id: string; contractNumber: st
   const wanted = normalizeContractNumber(contractNumber);
   return accounts.find((a) => a.contractNumber && normalizeContractNumber(a.contractNumber) === wanted) ?? null;
 }
+
+export type PdfAccountDecision<T> =
+  // The selected account already carries this contract number.
+  | { kind: "use" }
+  // The selected account has no contract number yet: save this one on it.
+  | { kind: "save" }
+  // The selected account has none, but another account has this contract:
+  // import into the selected one, offer a one-click switch, save nothing.
+  | { kind: "other-account"; match: T }
+  // The selected account is linked to a different contract: warn, and let
+  // the user confirm or go back. `match` is the account that has it, if any.
+  | { kind: "mismatch"; selectedContract: string; match: T | null }
+  // No account was selected at all: ask (once).
+  | { kind: "ask"; match: T | null };
+
+// The account chosen at the start of an import is the account for every file
+// in it. The statement's contract number never silently picks another one.
+export function decidePdfAccount<T extends { id: string; contractNumber: string | null }>(
+  selected: T | null,
+  accounts: T[],
+  contractNumber: string,
+): PdfAccountDecision<T> {
+  const match = findAccountByContract(accounts, contractNumber);
+  if (!selected) return { kind: "ask", match };
+  const wanted = normalizeContractNumber(contractNumber);
+  if (selected.contractNumber) {
+    return normalizeContractNumber(selected.contractNumber) === wanted
+      ? { kind: "use" }
+      : { kind: "mismatch", selectedContract: selected.contractNumber, match: match && match.id !== selected.id ? match : null };
+  }
+  if (match && match.id !== selected.id) return { kind: "other-account", match };
+  return { kind: "save" };
+}

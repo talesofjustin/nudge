@@ -20,6 +20,8 @@ import {
   markTransactionsReviewed,
   setRecipientBookRule,
   setRecipientCategoryRule,
+  applyBookToUnassignedForRecipient,
+  setTransactionsBook,
   resolveTransferFlag,
   unflagKnownRecipient,
   getDuplicateGroups,
@@ -101,13 +103,17 @@ export function TransactionsView({
   // query param, so toggling it must never trigger the debounced refetch.
   const [showOnlyNeedsReview, setShowOnlyNeedsReview] = useState(() => searchParams.get("review") === "1");
   const [showOnlyUnreviewed, setShowOnlyUnreviewed] = useState(false);
+  const [showOnlyNeedsBook, setShowOnlyNeedsBook] = useState(false);
   // Rows acted on while the needs-review filter is active. They stay in
   // `visibleRows`, in place and with their controls, until the view changes
   // (a filter, chip or reload) — so a recurring flag or a mistake can still
   // be fixed after the row stopped needing review. Tagged with the view they
   // belong to rather than cleared by an effect: a stale tag is simply
   // ignored. What the toast's "Undo" reverts is tracked separately below.
-  const viewKey = `${showOnlyNeedsReview}|${showOnlyUnreviewed}|${JSON.stringify(filters)}`;
+  const viewKey = `${showOnlyNeedsReview}|${showOnlyUnreviewed}|${showOnlyNeedsBook}|${JSON.stringify(filters)}`;
+  // Filters a row can stop matching by being acted on (and that therefore
+  // keep acted-on rows in place, see touchedIds).
+  const resolvingFilterActive = showOnlyNeedsReview || showOnlyNeedsBook;
   const [touched, setTouched] = useState<{ key: string; ids: Set<string> }>({ key: viewKey, ids: new Set() });
   const touchedIds = touched.key === viewKey ? touched.ids : NO_IDS;
   const [reviewToast, setReviewToast] = useState<{ ids: string[]; message: string; undo: () => void } | null>(null);
@@ -152,9 +158,13 @@ export function TransactionsView({
   // progress specifically, not this general-purpose indicator.
   function needsReview(r: TransactionRowData): boolean {
     const categoryNeeded = !r.isTransfer && !isFullyCategorized(r);
-    const bookNeeded = showBookFeature && !r.bookId;
-    return categoryNeeded || bookNeeded;
+    return categoryNeeded || needsBook(r);
   }
+  // Transfers between own accounts never need a book.
+  function needsBook(r: TransactionRowData): boolean {
+    return showBookFeature && !r.isTransfer && !r.bookId;
+  }
+  const needsBookCount = rows.filter(needsBook).length;
   const needsReviewCount = rows.filter(needsReview).length;
   const needsReviewLabel = showBookFeature ? "need review" : "uncategorized";
 
@@ -180,6 +190,7 @@ export function TransactionsView({
       // of disappearing the moment it would otherwise fail this filter.
       if (showOnlyNeedsReview && !needsReview(r) && !touchedIds.has(r.id)) return false;
       if (showOnlyUnreviewed && !(r.categorySource === "auto" && !r.reviewedAt)) return false;
+      if (showOnlyNeedsBook && !needsBook(r) && !touchedIds.has(r.id)) return false;
       return true;
     })
     // Import review lists unresolved rows first; a row acted on in this view
@@ -276,7 +287,7 @@ export function TransactionsView({
   // marking them only after the server round-trip let the row drop out of
   // the list for that moment and then come back.
   function keepVisible(ids: string[]) {
-    if (!showOnlyNeedsReview || ids.length === 0) return;
+    if (!resolvingFilterActive || ids.length === 0) return;
     setTouched((prev) => {
       const next = new Set(prev.key === viewKey ? prev.ids : []);
       ids.forEach((id) => next.add(id));
@@ -285,10 +296,14 @@ export function TransactionsView({
   }
 
   function flashResolved(ids: string[], message: string, undo: () => void) {
-    if (!showOnlyNeedsReview || ids.length === 0) return;
+    if (!resolvingFilterActive || ids.length === 0) return;
 
     keepVisible(ids);
+    showToast(ids, message, undo);
+  }
 
+  // A toast with Undo, shown whether or not a filter is active.
+  function showToast(ids: string[], message: string, undo: () => void) {
     if (toastHideTimeoutRef.current) clearTimeout(toastHideTimeoutRef.current);
     setReviewToast({ ids, message, undo });
     toastHideTimeoutRef.current = setTimeout(() => {
@@ -328,7 +343,7 @@ export function TransactionsView({
     // Same batch as the optimistic update: the row never leaves the filtered
     // list, not even for the duration of the server call (category, same
     // category again, recurring, undo).
-    if (prevRow && needsReview(prevRow)) keepVisible([id]);
+    if (prevRow && (needsReview(prevRow) || needsBook(prevRow))) keepVisible([id]);
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...toRowPatch(updates) } : r)));
     await updateTransaction(id, updates);
 
@@ -412,9 +427,31 @@ export function TransactionsView({
     await updateCategory(id, updates);
   }
 
-  async function handleOfferBookRule(recipient: string, bookId: string) {
-    const row = rows.find((r) => r.recipient === recipient);
-    await setRecipientBookRule(recipient, bookId, row?.counterpartyIban ?? null);
+  // "Remember for [recipient]" on a book: saves the rule and fills in the
+  // book on that recipient's other transactions that have none yet (never
+  // a book set by hand, never a transfer). Undo reverts both.
+  async function handleOfferBookRule(recipient: string, bookId: string, sourceId: string) {
+    const source = rows.find((r) => r.id === sourceId);
+    const iban = source?.counterpartyIban ?? null;
+    const prevSourceBook = source?.bookId ?? null;
+    await setRecipientBookRule(recipient, bookId, iban);
+    const res = await applyBookToUnassignedForRecipient(recipient, iban, bookId, sourceId);
+    if (!res.success || res.ids.length === 0) return;
+    const applied = new Set(res.ids);
+    keepVisible(res.ids);
+    setRows((prev) => prev.map((r) => (applied.has(r.id) ? { ...r, bookId } : r)));
+    const bookName = books.find((b) => b.id === bookId)?.name ?? "this book";
+    showToast(
+      [sourceId, ...res.ids],
+      `${bookName}: also applied to ${res.ids.length} other transaction${res.ids.length === 1 ? "" : "s"}`,
+      () => {
+        setRows((prev) =>
+          prev.map((r) => (applied.has(r.id) ? { ...r, bookId: null } : r.id === sourceId ? { ...r, bookId: prevSourceBook } : r)),
+        );
+        void setTransactionsBook(res.ids, null);
+        void setTransactionsBook([sourceId], prevSourceBook);
+      },
+    );
   }
 
   async function handleOfferCategoryRule(recipient: string, categoryId: string) {
@@ -497,6 +534,25 @@ export function TransactionsView({
     } else {
       setError(res.error ?? "Could not delete the selected transactions.");
     }
+  }
+
+  // Bulk "Set book": transfers among the selection are left alone.
+  async function handleBulkSetBook(bookId: string | null) {
+    const targets = rows.filter((r) => selectedIds.has(r.id) && !r.isTransfer);
+    if (targets.length === 0) return;
+    const ids = targets.map((r) => r.id);
+    const previous = new Map(targets.map((r) => [r.id, r.bookId]));
+    keepVisible(ids);
+    setRows((prev) => prev.map((r) => (previous.has(r.id) ? { ...r, bookId } : r)));
+    setSelectedIds(new Set());
+    await setTransactionsBook(ids, bookId);
+    const bookName = books.find((b) => b.id === bookId)?.name;
+    showToast(ids, `${bookName ?? "No book"} set on ${ids.length} transaction${ids.length === 1 ? "" : "s"}`, () => {
+      setRows((prev) => prev.map((r) => (previous.has(r.id) ? { ...r, bookId: previous.get(r.id) ?? null } : r)));
+      const byBook = new Map<string | null, string[]>();
+      previous.forEach((b, id) => byBook.set(b, [...(byBook.get(b) ?? []), id]));
+      byBook.forEach((list, b) => void setTransactionsBook(list, b));
+    });
   }
 
   async function handleBulkMarkReviewed() {
@@ -600,6 +656,11 @@ export function TransactionsView({
         onCancelDelete={() => setConfirmingDelete(false)}
         onConfirmDelete={handleBulkDelete}
         onMarkReviewed={handleBulkMarkReviewed}
+        books={showBookFeature ? books : []}
+        onBulkSetBook={handleBulkSetBook}
+        needsBookCount={needsBookCount}
+        showOnlyNeedsBook={showOnlyNeedsBook}
+        onToggleNeedsBook={() => setShowOnlyNeedsBook((v) => !v)}
       />
 
       {reviewingDuplicates && duplicateGroups ? (
@@ -695,7 +756,10 @@ export function TransactionsView({
                       onOfferCategoryRule={handleOfferCategoryRule}
                       onSplitsChanged={handleSplitsChanged}
                       onToggleTransfer={handleToggleTransfer}
-                      updated={showOnlyNeedsReview && touchedIds.has(row.id) && !needsReview(row)}
+                      updated={
+                        touchedIds.has(row.id) &&
+                        ((showOnlyNeedsReview && !needsReview(row)) || (showOnlyNeedsBook && !needsBook(row)))
+                      }
                     />
                   ))}
                 </tbody>

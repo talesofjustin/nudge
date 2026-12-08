@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findAccountByContract, parseStatementPages, normalizeContractNumber } from "./index";
+import { decidePdfAccount, findAccountByContract, parseStatementPages, normalizeContractNumber } from "./index";
 import { markDuplicates, tallyRows, type ExistingEntry } from "@/lib/import-matching";
 import type { StatementPages } from "./types";
 
@@ -279,4 +279,18 @@ test("accounts are matched by contract number, spaces ignored", () => {
   assert.equal(findAccountByContract(accounts, "1234 5678 9012")?.id, "b");
   assert.equal(findAccountByContract(accounts, "9999 9999 9999"), null);
   assert.equal(normalizeContractNumber("1234 5678 9012"), "123456789012");
+});
+
+test("decidePdfAccount: the selected account is used, never silently switched", () => {
+  const card = { id: "card", contractNumber: "1234 5678" };
+  const blank = { id: "blank", contractNumber: null };
+  const other = { id: "other", contractNumber: "9999" };
+  const all = [card, blank, other];
+
+  assert.deepEqual(decidePdfAccount(card, all, "12345678"), { kind: "use" });
+  assert.deepEqual(decidePdfAccount(blank, all, "5555"), { kind: "save" });
+  assert.deepEqual(decidePdfAccount(blank, all, "9999"), { kind: "other-account", match: other });
+  assert.deepEqual(decidePdfAccount(card, all, "9999"), { kind: "mismatch", selectedContract: "1234 5678", match: other });
+  assert.deepEqual(decidePdfAccount(card, all, "4444"), { kind: "mismatch", selectedContract: "1234 5678", match: null });
+  assert.deepEqual(decidePdfAccount(null, all, "9999"), { kind: "ask", match: other });
 });

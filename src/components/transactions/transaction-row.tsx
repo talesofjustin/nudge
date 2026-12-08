@@ -10,7 +10,7 @@ import { type CategoryInfo } from "@/components/transactions/category-badge";
 import { RefreshIcon } from "@/components/icons/category-icons";
 import { ChevronRightIcon, SplitIcon, TransferIcon, TrashIcon } from "@/components/icons/dashboard-icons";
 import { parseRawDescription } from "@/lib/parse-raw-description";
-import type { TransactionRowData } from "@/app/(app)/transactions/actions";
+import { countUnassignedBooksForRecipient, type TransactionRowData } from "@/app/(app)/transactions/actions";
 import type { TransactionSplitData } from "@/app/(app)/transactions/split-actions";
 
 // Must match the actual number of <th>/<td> cells rendered per row in
@@ -116,7 +116,7 @@ export function TransactionRow({
     id: string,
     updates: { name: string; color: string; icon: string; kind: "spending" | "saving" },
   ) => Promise<void>;
-  onOfferBookRule: (recipient: string, bookId: string) => void;
+  onOfferBookRule: (recipient: string, bookId: string, sourceId: string) => void;
   onOfferCategoryRule: (recipient: string, categoryId: string) => void;
   onSplitsChanged: (id: string, splits: TransactionSplitData[]) => void;
   onToggleTransfer: (recipient: string, markAsTransfer: boolean) => void;
@@ -140,7 +140,7 @@ export function TransactionRow({
   function handleBookChange(bookId: string | null, remember: boolean) {
     onUpdate(row.id, { bookId });
     if (bookId && row.recipient && remember) {
-      onOfferBookRule(row.recipient, bookId);
+      onOfferBookRule(row.recipient, bookId, row.id);
     }
   }
 
@@ -295,7 +295,18 @@ export function TransactionRow({
         </td>
         {showBookColumn && (
           <td className="truncate px-3 align-middle">
-            <BookPicker books={books} value={row.bookId} recipient={row.recipient} onChange={handleBookChange} />
+            <BookPicker
+              books={books}
+              value={row.bookId}
+              recipient={row.recipient}
+              onChange={handleBookChange}
+              isTransfer={row.isTransfer}
+              countOthers={
+                row.recipient
+                  ? () => countUnassignedBooksForRecipient(row.recipient!, row.counterpartyIban, row.id)
+                  : undefined
+              }
+            />
           </td>
         )}
         <td className="truncate px-3 align-middle text-[13px] text-muted">{accountName}</td>

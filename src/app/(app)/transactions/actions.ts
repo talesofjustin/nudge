@@ -489,6 +489,89 @@ export async function applyBookRuleToExisting(
   return { success: !error, count: data?.length ?? 0 };
 }
 
+// ---- Books from the Transactions overview --------------------------------
+// "Remember for [recipient]" on a book: the rule also fills in the book on
+// that recipient's other transactions that have NO book yet. A book chosen
+// by hand is never overwritten, and transfers (own-account recipients)
+// never get one. Counting and applying share one query so the number shown
+// on the toggle is the number applied.
+async function unassignedBookIdsForRecipient(
+  recipient: string,
+  counterpartyIban: string | null,
+  excludeId: string | null,
+): Promise<{ userId: string; ids: string[] } | null> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return null;
+
+  const { data: known } = await supabase
+    .from("known_recipients")
+    .select("recipient, counterparty_iban, is_own_account")
+    .eq("user_id", user.id);
+  const ownAccounts = buildOwnAccountSet(
+    (known ?? []).map((r) => ({ recipient: r.recipient, counterpartyIban: r.counterparty_iban, isOwnAccount: r.is_own_account })),
+  );
+
+  let query = supabase
+    .from("transactions")
+    .select("id, recipient, counterparty_iban")
+    .eq("user_id", user.id)
+    .is("book_id", null);
+  query = counterpartyIban
+    ? query.eq("counterparty_iban", normalizeIban(counterpartyIban))
+    : query.ilike("recipient", recipient);
+  const { data } = await query;
+
+  const ids = (data ?? [])
+    .filter((t) => t.id !== excludeId)
+    .filter((t) => !isTransferRecipient({ recipient: t.recipient, counterpartyIban: t.counterparty_iban }, ownAccounts))
+    .map((t) => t.id);
+  return { userId: user.id, ids };
+}
+
+export async function countUnassignedBooksForRecipient(
+  recipient: string,
+  counterpartyIban: string | null,
+  excludeId: string | null,
+): Promise<number> {
+  return (await unassignedBookIdsForRecipient(recipient, counterpartyIban, excludeId))?.ids.length ?? 0;
+}
+
+// Returns the ids it filled in, so the caller can show them and undo.
+export async function applyBookToUnassignedForRecipient(
+  recipient: string,
+  counterpartyIban: string | null,
+  bookId: string,
+  excludeId: string | null,
+): Promise<{ success: boolean; ids: string[] }> {
+  const found = await unassignedBookIdsForRecipient(recipient, counterpartyIban, excludeId);
+  if (!found) return { success: false, ids: [] };
+  if (found.ids.length === 0) return { success: true, ids: [] };
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("transactions")
+    .update({ book_id: bookId })
+    .in("id", found.ids)
+    .eq("user_id", found.userId)
+    .is("book_id", null)
+    .select("id");
+  return { success: !error, ids: (data ?? []).map((r) => r.id) };
+}
+
+// Bulk "Set book" and every undo of a book change: sets one book (or none)
+// on the given transactions.
+export async function setTransactionsBook(ids: string[], bookId: string | null): Promise<{ success: boolean }> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user || ids.length === 0) return { success: false };
+  const { error } = await supabase.from("transactions").update({ book_id: bookId }).in("id", ids).eq("user_id", user.id);
+  return { success: !error };
+}
+
 export async function countTransactionsForRecipient(
   recipient: string,
   counterpartyIban: string | null = null,

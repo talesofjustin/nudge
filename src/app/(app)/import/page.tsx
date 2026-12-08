@@ -51,7 +51,7 @@ export default async function ImportPage() {
 
       <ImportReviewQueue items={reviewQueue} />
 
-      <ImportWizard accounts={accounts} books={books ?? []} settings={settings} />
+      <ImportWizard accounts={accounts} settings={settings} />
 
       <ImportHistory imports={importHistory} showBookFeature={showBookFeature} />
     </div>

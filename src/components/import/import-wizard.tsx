@@ -12,7 +12,6 @@ import { ReviewStep } from "@/components/import/review-step";
 import { DoneStep } from "@/components/import/done-step";
 import { PdfAccountStep } from "@/components/import/pdf-account-step";
 import { ProcessingIndicator } from "@/components/import/processing-indicator";
-import type { BookInfo } from "@/components/transactions/book-picker";
 import {
   guessColumnMappingWithNotes,
   mapRows,
@@ -28,7 +27,8 @@ import {
   saveColumnMapping,
   type ImportAccountOption,
 } from "@/app/(app)/import/actions";
-import { findAccountByContract, type PdfFileOutcome } from "@/lib/pdf-import";
+import { decidePdfAccount, type PdfFileOutcome } from "@/lib/pdf-import";
+import type { ContractNotice } from "@/components/import/review-step";
 import type { ImportRow, ImportSubmitRow, RejectedRow } from "@/lib/import-matching";
 import { upsertUserSettings, type UserSettings } from "@/lib/user-settings";
 import { nameBlankHeader, resolveParseSettings, savedFormatFields, type ParseSettings } from "@/lib/import-parsing";
@@ -47,11 +47,9 @@ const EMPTY_MAPPING: ColumnMapping = {
 
 export function ImportWizard({
   accounts,
-  books,
   settings,
 }: {
   accounts: ImportAccountOption[];
-  books: BookInfo[];
   settings: UserSettings;
 }) {
   const router = useRouter();
@@ -99,6 +97,7 @@ export function ImportWizard({
   const [pdfFileErrors, setPdfFileErrors] = useState<{ fileName: string; error: string }[]>([]);
   const [pdfPrompt, setPdfPrompt] = useState<{ contractNumber: string; layoutName: string } | null>(null);
   const [reviewNote, setReviewNote] = useState<string | null>(null);
+  const [contractNotice, setContractNotice] = useState<ContractNotice | null>(null);
 
   const [timezone] = useState(
     () => settings.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
@@ -128,6 +127,7 @@ export function ImportWizard({
         return;
       }
       setPdfOutcomes(null);
+    setContractNotice(null);
       handleFile(others[0]);
       return;
     }
@@ -169,16 +169,57 @@ export function ImportWizard({
     }
 
     setPdfOutcomes(outcomes);
-    const match = findAccountByContract(accounts, contracts[0]);
-    if (match) {
-      setAccountId(match.id);
-      startPdfReview(outcomes, `Matched to ${match.name} by its contract number.`);
-    } else {
-      setPdfPrompt({ contractNumber: contracts[0], layoutName: good[0].statement.layoutName });
+    const contract = contracts[0];
+    // The account chosen at the start is the account for these statements;
+    // it is only asked here when none was chosen.
+    const decision = decidePdfAccount(selectedAccount, accounts, contract);
+    switch (decision.kind) {
+      case "use":
+        startPdfReview(outcomes, null);
+        return;
+      case "save": {
+        const saved = await saveAccountContractNumber(selectedAccount!.id, contract);
+        startPdfReview(
+          outcomes,
+          saved.success
+            ? `Contract number ${contract} saved on ${selectedAccount!.name}.`
+            : `The contract number couldn't be saved on ${selectedAccount!.name} (${saved.error}).`,
+        );
+        if (saved.success) router.refresh();
+        return;
+      }
+      case "other-account":
+        startPdfReview(outcomes, null, {
+          kind: "other-account",
+          contract,
+          selectedName: selectedAccount!.name,
+          matchId: decision.match.id,
+          matchName: decision.match.name,
+        });
+        return;
+      case "mismatch":
+        startPdfReview(outcomes, null, {
+          kind: "mismatch",
+          contract,
+          selectedName: selectedAccount!.name,
+          selectedContract: decision.selectedContract,
+          matchId: decision.match?.id ?? null,
+          matchName: decision.match?.name ?? null,
+        });
+        return;
+      case "ask":
+        if (decision.match) {
+          setAccountId(decision.match.id);
+          startPdfReview(outcomes, `Matched to ${decision.match.name} by its contract number.`);
+        } else {
+          setPdfPrompt({ contractNumber: contract, layoutName: good[0].statement.layoutName });
+        }
+        return;
     }
   }
 
-  function startPdfReview(outcomes: PdfFileOutcome[], note: string | null) {
+  function startPdfReview(outcomes: PdfFileOutcome[], note: string | null, notice: ContractNotice | null = null) {
+    setContractNotice(notice);
     const good = outcomes.filter((o): o is Extract<PdfFileOutcome, { ok: true }> => o.ok);
     const rows = good.flatMap((o) => o.statement.rows.map((r) => ({ ...r, source: o.fileName })));
     const rejected = good.flatMap((o) => o.statement.rejected.map((r) => ({ ...r, source: o.fileName })));
@@ -208,6 +249,7 @@ export function ImportWizard({
   }
 
   function handleFile(file: File) {
+    setContractNotice(null);
     setReading(true);
     setParseError(null);
     setFileName(file.name || null);
@@ -460,6 +502,7 @@ export function ImportWizard({
     setMappingNotice(null);
     setSubmitError(null);
     setPdfOutcomes(null);
+    setContractNotice(null);
     setPdfFileErrors([]);
     setPdfPrompt(null);
     setReviewNote(null);
@@ -503,6 +546,7 @@ export function ImportWizard({
               onBack={() => {
                 setPdfPrompt(null);
                 setPdfOutcomes(null);
+    setContractNotice(null);
               }}
             />
           )}
@@ -526,11 +570,12 @@ export function ImportWizard({
 
           {step === "review" && (
             <ReviewStep
+              // A different account means a fresh check against its rows.
+              key={accountId ?? "none"}
               rows={pendingRows}
               rejected={pendingRejected}
               parsedTotal={parsedTotal}
               accountId={accountId!}
-              books={books}
               mapping={usedMapping}
               onEditMapping={handleEditMapping}
               onBack={() => {
@@ -541,6 +586,12 @@ export function ImportWizard({
               submitError={submitError}
               pdfFiles={pdfOutcomes}
               note={reviewNote}
+              contractNotice={contractNotice}
+              onSwitchAccount={(id) => {
+                setAccountId(id);
+                setContractNotice(null);
+                setReviewNote(`Switched to ${accounts.find((a) => a.id === id)?.name ?? "the matching account"}.`);
+              }}
             />
           )}
 
